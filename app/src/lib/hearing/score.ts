@@ -22,6 +22,7 @@ import type {
   SongChart,
 } from "./types";
 import { analyseSonar } from "./sonar";
+import { analyseGroove } from "./groove";
 
 export function emptyChart(): SongChart {
   return {
@@ -84,6 +85,15 @@ export function buildChart(
   } catch (err) {
     console.warn("[fox-ears] sonar layer skipped:", err);
     sonar = undefined;
+  }
+  // Groove: additive SOFT layer; same rule as sonar — a failed trace
+  // never blocks the chart.
+  let groove: SongChart["groove"];
+  try {
+    groove = analyseGroove(gridFrames, beats) ?? undefined;
+  } catch (err) {
+    console.warn("[fox-ears] groove layer skipped:", err);
+    groove = undefined;
   }
   const hypotheses = [
     ...(pass?.keyPrior ?? []),
@@ -173,6 +183,7 @@ export function buildChart(
     lyrics,
     function: fn,
     ...(sonar ? { sonar } : {}),
+    ...(groove ? { groove } : {}),
   };
 }
 
