@@ -33,8 +33,9 @@ import { downloadText } from "@/lib/utils";
 import { downloadPainting } from "@/lib/viz/paint";
 import { THEMES } from "@/lib/viz/themes";
 import { SonarView } from "./SonarView";
+import { GrooveView } from "./GrooveView";
 
-type Tab = "paint" | "chart" | "graph" | "sonar" | "receipt" | "hear";
+type Tab = "paint" | "chart" | "graph" | "sonar" | "groove" | "receipt" | "hear";
 
 export function MapPanel({
   map,
@@ -219,6 +220,7 @@ export function MapPanel({
             ["paint", "Paint"],
             ["graph", "Graph"],
             ["sonar", "Sonar"],
+            ["groove", "Groove"],
             ["hear", "Hearing"],
             ["receipt", "Receipt"],
           ] as const
@@ -336,6 +338,7 @@ export function MapPanel({
           </div>
         )}
         {tab === "sonar" && <SonarView chart={chart} durationMs={map.duration_ms} />}
+        {tab === "groove" && <GrooveView chart={chart} />}
         {tab === "hear" && (
           <div className="space-y-3">
             <p className="text-xs text-muted">
