@@ -245,6 +245,15 @@ export type SongChart = {
    * Additive and SOFT; never edits key, tempo, chords or sections.
    */
   sonar?: import("./sonar").SonarReading;
+  /**
+   * GROOVE (2026-11-29): a SOFT, additive trace of the heard shape —
+   * envelope, pitch contour, chroma over time, bass chroma, flux/onset,
+   * four bands, left/right lean — sealed at a 40 ms hop with scannable
+   * ribbons and a per-bar table. Experimental and uncalibrated on real
+   * songs; never edits key, tempo, chords or sections. Labels sit on top
+   * of the groove, not instead of it.
+   */
+  groove?: import("./groove").GrooveReading;
   melody: Array<{ t_ms: number; midi: number; name: string }>;
   vocal_regions: Array<{ t_start_ms: number; t_end_ms: number; likelihood: number }>;
   lyrics: {
