@@ -79,6 +79,16 @@ Each chart now carries a SOFT, additive `sonar` reading. **It is experimental an
 
 The digest gains SONAR, TENSION RIBBON and a one-line-per-bar BAR BRIEF for AI listeners. The app gains a **Sonar** tab: an echo map, shape arcs and strips. Nothing in it edits key, tempo, chords or sections; outputs for those were byte-identical before and after on the 14 test songs plus Keep Moving. Details and caveats: [`docs/p4-sonar-log-2026-11-21.md`](docs/p4-sonar-log-2026-11-21.md) and [`docs/p4-cherry-pick-2026-11-21.md`](docs/p4-cherry-pick-2026-11-21.md).
 
+### Groove (2026-11-29)
+
+The older media did not store a description of a song. They stored a picture of the air's motion: a groove, a film track, a stretch of tape. Fox Ears already measures a good deal of that picture, then mostly hands an assistant the labels. Each chart now carries a SOFT, additive `groove` reading — a sealed, compact trace of the heard shape at a 40 ms hop: envelope, pitch contour, chroma over time, bass chroma, flux/onset, the four bands, left/right lean. **It is experimental and uncalibrated on real songs** (`chart.groove.status = "experimental-uncalibrated"`). It never edits key, tempo, chords or sections. From it, the reading gives:
+
+- scannable **ribbons** — energy, brightness, pitch and chroma, one character per step (capped at 240 characters for the digest);
+- a **per-bar table** — mean energy, brightness, voiced pitch and dominant pitch class, on the same bar grid sonar uses;
+- the full **points** trace (chroma/bass as quantised 0–9 digit strings, so the trace stays compact).
+
+The digest gains a GROOVE block and now tells an AI to read GROOVE and SKELETON together — the trace and the labels. The app gains a **Groove** tab: the ribbons and the bar table. Nothing in it edits key, tempo, chords or sections; on the form etude the harness summaries were byte-identical before and after, and the digests identical apart from the GROOVE block and the two instruction lines. Details and caveats: [`docs/groove-layer-log-2026-11-29.md`](docs/groove-layer-log-2026-11-29.md). Step 2 (a cochlea-like 20–32 band bank) and step 3 (RIAA-style pre-emphasis on compacting, piano-roll view) of the research are not built yet.
+
 ### Answer key and scorer (P4)
 
 Fill in [`docs/answer-key-template.json`](docs/answer-key-template.json) for a recording (see [`docs/answer-key-guide.md`](docs/answer-key-guide.md)). Then:
