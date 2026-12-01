@@ -1,6 +1,7 @@
 import type { HearingMap, SongChart } from "./types";
 import { emptyChart, fmtTime, formatChordChart } from "./score";
 import { sonarDigestLines } from "./barBrief";
+import { grooveDigestLines } from "./groove";
 
 function leanWord(v: number): string {
   if (v > 0.18) return "left";
@@ -167,6 +168,7 @@ export function digestMap(map: HearingMap): string {
   }
 
   lines.push(...sonarDigestLines(chart));
+  lines.push(...grooveDigestLines(chart));
 
   lines.push("", "======== LAYERS ========", "", "DOMINANT_F0_TRACK (any pitched occupancy — guitar, bass, voice)");
   if (chart.notes.length === 0) {
@@ -222,12 +224,12 @@ export function digestMap(map: HearingMap): string {
   lines.push(
     "",
     "INSTRUCTION TO A LANGUAGE MODEL",
-    "This is a prosthetic ear. Parse SKELETON first (the lead sheet), then FUNCTION (degrees and tension against the virtual tonic), then LAYERS (what occupies space).",
+    "This is a prosthetic ear. Read GROOVE and SKELETON together — the trace and the labels — then FUNCTION (degrees and tension against the virtual tonic), then LAYERS (what occupies space).",
     "Quote chords and lyrics only if they appear above. Never invent words.",
     "Roman numerals and feeling-states are hypotheses from bass+chroma+Krumhansl tonic, labeled as such.",
     "When you describe affect, use the feeling-states (home, warmth, tragic, polar void) rather than inventing a narrative.",
     "When conflicts exist, keep both histories.",
-    "SONAR and BAR BRIEF are SOFT re-readings of the same measurements. Where SONAR and FORM disagree, report both; neither overrules.",
+    "SONAR, BAR BRIEF and GROOVE are SOFT re-readings of the same measurements. Where SONAR and FORM disagree, report both; neither overrules.",
   );
 
   if (map.transduction) {
