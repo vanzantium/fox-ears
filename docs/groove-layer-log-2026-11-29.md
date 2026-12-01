@@ -1,7 +1,7 @@
 # Groove layer log — 2026-11-29
 
 **Branch:** `groove-layer` (from main `50423fa`, piano tuner PR #13 merged).
-Do not merge until Taylor says so.
+Merged into main after review (Taylor approved on 2026-12-01, t102u).
 
 ## What it is
 
