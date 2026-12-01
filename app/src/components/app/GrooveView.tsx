@@ -23,7 +23,7 @@ export function GrooveView({ chart }: { chart: SongChart }) {
         <p>
           <span className="text-fg">Trace:</span> {g.n_points} points at a {g.hop_ms} ms hop over{" "}
           {(g.duration_ms / 1000).toFixed(1)}s — one character per {g.ribbon_step_ms} ms step.
-          Energy and brightness run 0–9; pitch runs 0–9 across {range}, “.” when unvoiced;
+          Energy runs 0–9 of the song's loudest; brightness runs 0–9 across this song's own range; pitch runs 0–9 across {range}, “.” when unvoiced;
           chroma is the dominant pitch class, “.” when silent.
         </p>
         {g.bars.length ? (

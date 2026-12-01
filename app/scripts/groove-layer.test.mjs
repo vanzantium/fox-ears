@@ -164,3 +164,20 @@ test("groove: buildChart seals the trace and stays deterministic", () => {
   assert.equal(JSON.stringify(a), JSON.stringify(b), "same frames, same chart");
   assert.ok(a.groove.points.every((p) => p.t_ms >= 0 && p.t_ms < 16000));
 });
+
+test("groove: brightness ribbon uses the song's own range (review fix 2026-12-01)", () => {
+  const { frames, beats } = grooveFrames();
+  // Both halves sit high in absolute terms (3 kHz, then 5 kHz): the old absolute
+  // 100–8000 Hz scale put both near 7–8. Relative scaling must still show the step.
+  for (const f of frames) f.centroid_hz = f.t_ms < 8 * 1000 ? 3000 : 5000;
+  const r = G.analyseGroove(frames, beats);
+  const b = r.ribbons.brightness;
+  const half = Math.floor(b.length / 2);
+  const first = b.slice(0, half - 2).split("").map(Number);
+  const second = b.slice(half + 2).split("").map(Number);
+  assert.ok(Math.max(...first) <= 1, `first half dark: ${b}`);
+  assert.ok(Math.min(...second) >= 8, `second half bright: ${b}`);
+  // Bars still report real Hz.
+  assert.ok(r.bars[0].brightness_hz >= 2900 && r.bars[0].brightness_hz <= 3100);
+  assert.ok(r.bars[7].brightness_hz >= 4900 && r.bars[7].brightness_hz <= 5100);
+});

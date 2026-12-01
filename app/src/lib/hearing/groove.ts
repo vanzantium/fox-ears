@@ -293,9 +293,18 @@ export function analyseGroove(frames: HearingFrame[], beats: number[]): GrooveRe
   const logHz = (hz: number) =>
     Math.max(0, Math.min(1, (Math.log(Math.max(100, hz)) - Math.log(100)) / (Math.log(8000) - Math.log(100))));
   const digit = (x: number) => String(Math.min(9, Math.floor(Math.max(0, x) * 9.999)));
+  // Brightness is scaled to the song's own centroid range (5th–95th percentile of
+  // log-centroid), because the absolute 100–8000 Hz scale saturated near 9 on
+  // every real song checked (2026-12-01 review). Falls back to the absolute scale
+  // when the song's range is too narrow to stretch. bars[].brightness_hz stays in Hz.
+  const logs = points.map((p) => logHz(p.centroid_hz)).sort((a, b) => a - b);
+  const q = (f: number) => logs[Math.min(logs.length - 1, Math.floor(f * (logs.length - 1)))] ?? 0;
+  const lo = q(0.05);
+  const hi = q(0.95);
+  const brightRel = (hz: number) => (hi - lo >= 0.04 ? (logHz(hz) - lo) / (hi - lo) : logHz(hz));
   const ribbons = {
     energy: points.map((p) => digit(maxE > 0 ? p.energy / maxE : 0)).join(""),
-    brightness: points.map((p) => digit(logHz(p.centroid_hz))).join(""),
+    brightness: points.map((p) => digit(brightRel(p.centroid_hz))).join(""),
     pitch: points
       .map((p) =>
         p.pitch_midi == null || !pitchRange
@@ -364,7 +373,7 @@ export function grooveDigestLines(chart: SongChart): string[] {
   out.push(`- ${g.caveat}`);
   out.push(
     `Sealed trace of the heard shape: ${g.n_points} points at a ${g.hop_ms} ms hop over ${fmt(g.duration_ms)}. Slide a finger along it and feel when the song opens, thickens, when the voice enters, when the brightness jumps, when the pitch holds or falls.`,
-    `- ribbons (one character per ${g.ribbon_step_ms} ms step; energy/brightness 0–9, pitch ${g.pitch_range ? `${g.pitch_range.low}–${g.pitch_range.high} MIDI mapped to 0–9, . = unvoiced` : "unvoiced throughout"}, chroma = dominant pitch class, . = silent):`,
+    `- ribbons (one character per ${g.ribbon_step_ms} ms step; energy 0–9 of the song's loudest, brightness 0–9 across this song's own range (relative), pitch ${g.pitch_range ? `${g.pitch_range.low}–${g.pitch_range.high} MIDI mapped to 0–9, . = unvoiced` : "unvoiced throughout"}, chroma = dominant pitch class, . = silent):`,
     `  energy     ${g.ribbons.energy}`,
     `  brightness ${g.ribbons.brightness}`,
     `  pitch      ${g.ribbons.pitch}`,
