@@ -92,3 +92,12 @@ of the groove, not instead of it.
   `npm install --no-save jiti typescript` instead; package.json and the
   lockfile are untouched, node_modules is gitignored. The lockfile drift
   predates this branch and is worth fixing separately.
+
+## Review fix, 2026-12-01 (Grok Bot, with Taylor's go-ahead t102u)
+
+Re-run on four real flat-key songs (8-racer, neon-whiskers, music_track_a, music_track_b), as the log above predicted: the brightness ribbon was pinned at 8–9 on all four (about 85% of characters were 9). Two changes, both inside the ribbon only:
+
+- brightness is now scaled to the song's own centroid range (5th–95th percentile of log centroid; falls back to the absolute scale when the range is too narrow);
+- brightness is down-sampled by bucket mean instead of bucket max.
+
+`points[].centroid_hz` and `bars[].brightness_hz` are still real Hz. Key, tempo, chords and sections are byte-identical to main on those four songs. Other known limits: the pitch and chroma ribbons are noisy on dense mixes, and the full trace adds roughly 0.8–1.2 MB of JSON per 2–3 minute song (about half again the size of the rest of the map), which matters for the localStorage library (`fox-ears-maps-v1`).

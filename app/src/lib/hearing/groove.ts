@@ -130,11 +130,12 @@ function round3(x: number): number {
 }
 
 /**
- * Down-sample a ribbon string to at most `max` characters. Energy and
- * brightness keep the loudest/brightest char in each bucket (attacks
- * survive); pitch and chroma keep the bucket's middle char.
+ * Down-sample a ribbon string to at most `max` characters. Energy keeps the
+ * loudest char in each bucket (attacks survive); brightness keeps the bucket's
+ * mean (max-pooling a skewed centroid pinned it near 9); pitch and chroma keep
+ * the bucket's middle char.
  */
-export function downsampleRibbon(s: string, max: number, keep: "max" | "middle"): string {
+export function downsampleRibbon(s: string, max: number, keep: "max" | "middle" | "mean"): string {
   if (s.length <= max) return s;
   const step = Math.ceil(s.length / max);
   let out = "";
@@ -144,6 +145,10 @@ export function downsampleRibbon(s: string, max: number, keep: "max" | "middle")
       let m = "0";
       for (const c of bucket) if (c > m) m = c;
       out += m;
+    } else if (keep === "mean") {
+      let sum = 0;
+      for (const c of bucket) sum += Number(c) || 0;
+      out += String(Math.min(9, Math.round(sum / Math.max(1, bucket.length))));
     } else {
       out += bucket[Math.floor(bucket.length / 2)] ?? "0";
     }
@@ -346,7 +351,7 @@ export function analyseGroove(frames: HearingFrame[], beats: number[]): GrooveRe
     points,
     ribbons: {
       energy: downsampleRibbon(ribbons.energy, GROOVE_TUNING.maxRibbonChars, "max"),
-      brightness: downsampleRibbon(ribbons.brightness, GROOVE_TUNING.maxRibbonChars, "max"),
+      brightness: downsampleRibbon(ribbons.brightness, GROOVE_TUNING.maxRibbonChars, "mean"),
       pitch: downsampleRibbon(ribbons.pitch, GROOVE_TUNING.maxRibbonChars, "middle"),
       chroma: downsampleRibbon(ribbons.chroma, GROOVE_TUNING.maxRibbonChars, "middle"),
     },
