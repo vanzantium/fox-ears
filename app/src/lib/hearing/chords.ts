@@ -1,4 +1,5 @@
 import { chromaReliability } from "@/lib/audio/chroma";
+import { preferFlats, spellChord, spellPc } from "@/lib/audio/spelling";
 import { romanize, PC_NAMES } from "./sonofield";
 import type { ChordEvent, HearingFrame, SongChart } from "./types";
 
@@ -71,6 +72,10 @@ export function inferChords(
   const rel = chromaReliability(frames.map((f) => ({ chroma: f.chroma })));
   if (!rel.ok || frames.length < 12) return [];
 
+  // Sharp-only naming is correct in sharp keys and wrong in flat ones. Take the
+  // spelling from the key signature so a chart in D minor says Bb, not A#.
+  const flats = preferFlats(key?.tonic ?? null, key?.mode ?? null);
+
   const keys = [
     ...(key ? [{ tonic: key.tonic, mode: key.mode }] : []),
     ...(hypotheses ?? []),
@@ -125,7 +130,7 @@ export function inferChords(
     alts.push(
       ranked.slice(0, 3).map((r) => {
         const st = STATES[r.idx]!;
-        return `${PC_NAMES[st.root]}${st.suffix}`;
+        return spellChord(st.root, st.suffix, flats);
       }),
     );
     times.push({ t0: slice[0]!.t_ms, t1: slice[slice.length - 1]!.t_ms });
@@ -176,12 +181,12 @@ export function inferChords(
       key && tonicPc >= 0
         ? romanize(st.root, st.root, st.quality, tonicPc, key.mode)
         : null;
-    const alt = (alts[t] ?? []).find((s) => s !== `${PC_NAMES[st.root]}${st.suffix}`);
+    const alt = (alts[t] ?? []).find((s) => s !== spellChord(st.root, st.suffix, flats));
     raw.push({
       t_ms: tm.t0,
       dur_ms: Math.max(400, tm.t1 - tm.t0),
-      symbol: `${PC_NAMES[st.root]}${st.suffix}`,
-      root: PC_NAMES[st.root]!,
+      symbol: spellChord(st.root, st.suffix, flats),
+      root: spellPc(st.root, flats),
       quality: st.quality,
       confidence: conf,
       roman: rn?.roman,
