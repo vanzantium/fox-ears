@@ -252,6 +252,55 @@ test("existing v1 libraries with full points still load", () => {
   }
 });
 
+/**
+ * Real maps store 80 ms sampler frames and are often a few cents off A440.
+ * buildChart seals the groove from the tuned 10 ms grid, so a rebuild has to
+ * go through the same step. (A 10 ms, unpitched fixture cannot tell the two
+ * paths apart, which is how the first version slipped through.)
+ */
+function samplerFrames({ stepMs = 80, cents = 35 } = {}) {
+  const BAR = 2000;
+  const out = [];
+  for (let t = 0; t < 16 * BAR; t += stepMs) {
+    const second = Math.floor(t / (4 * BAR)) % 2 === 1;
+    const ch = new Array(12).fill(0.01);
+    const bc = new Array(12).fill(0.02);
+    (second ? [7, 11, 2] : [0, 4, 7]).forEach((pc, i) => { ch[pc] = [0.4, 0.3, 0.25][i]; });
+    bc[second ? 7 : 0] = 0.8;
+    const midi = (second ? 67 : 60) + ((t / 500) % 4 === 0 ? 0 : 2);
+    const hz = 440 * 2 ** ((midi - 69) / 12) * 2 ** (cents / 1200);
+    const level = (second ? 0.6 : 0.3) + 0.2 * Math.sin(t / 300);
+    const ear = { level, bands: { 500: second ? 0.4 : 0.2, 1000: 0.1, 2000: 0.1, 4000: 0.1 }, onset: t % 500 < stepMs ? 0.8 : 0 };
+    out.push({
+      t_ms: t, left_ear: ear, right_ear: ear,
+      binaural_measurement: { level_delta_L_minus_R: 0, itd_ms_R_minus_L: null },
+      centroid_hz: second ? 1600 : 800, flux: t % 500 < stepMs ? 0.6 : 0.05,
+      pitch_hz: hz, midi, note: null, pitch_confidence: 0.9, harmonicity: 0.5,
+      chroma: ch, bass_chroma: bc, vocal_likelihood: 0, vocal_gate: false,
+    });
+  }
+  return out;
+}
+
+test("a reopened map gets back exactly the groove it was sealed with (80 ms frames, detuned)", () => {
+  installStorage();
+  try {
+    const frames = samplerFrames();
+    const chart = buildChart(frames, { source: "none", text: "", lines: [] });
+    assert.ok(chart.groove?.points.length > 0, "fixture seals a groove");
+    assert.equal(chart.tuning?.applied, true, "fixture is detuned enough for the tuning step to apply");
+    const saved = saveLocalMap(wrapMap("sampler", frames, chart));
+    assert.equal(saved.saved, true);
+    const back = getLocalMap(saved.entry.id).map.chart.groove;
+    assert.deepEqual(back.points, chart.groove.points);
+    assert.deepEqual(back.ribbons, chart.groove.ribbons);
+    assert.deepEqual(back.bars, chart.groove.bars);
+    assert.equal(back.n_points, chart.groove.n_points);
+  } finally {
+    teardown();
+  }
+});
+
 test("getLocalMap rebuilds omitted points from frames and beats", () => {
   installStorage();
   try {

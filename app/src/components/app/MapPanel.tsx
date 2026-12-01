@@ -93,7 +93,7 @@ export function MapPanel({
     setBusy("save");
     try {
       const local = saveLocalMap(slimMap());
-      if (!local.saved) {
+      if (!local.saved && !user) {
         toast.error(local.warning ?? "Could not save");
         return;
       }
@@ -107,7 +107,9 @@ export function MapPanel({
           },
         });
       }
-      if (local.warning) {
+      if (!local.saved) {
+        toast.warning(`Saved to your account. ${local.warning ?? "This device's library could not take it."}`);
+      } else if (local.warning) {
         toast.warning(local.warning);
       } else {
         toast(user ? "Saved to account and this device" : "Saved on this device");

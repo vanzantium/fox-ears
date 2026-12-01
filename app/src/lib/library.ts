@@ -1,5 +1,5 @@
 import type { HearingMap } from "@/lib/hearing/types";
-import { analyseGroove } from "@/lib/hearing/groove";
+import { grooveFromFrames } from "@/lib/hearing/score";
 import { uid } from "@/lib/utils";
 
 const KEY = "fox-ears-maps-v1";
@@ -80,7 +80,8 @@ export function withoutGroove(map: HearingMap): HearingMap {
 }
 
 /**
- * Rebuild `chart.groove.points` from the frames and beats already on the map.
+ * Rebuild `chart.groove.points` from the frames and beats already on the map,
+ * through the same tuning + 10 ms grid step buildChart uses (grooveFromFrames).
  * Used when a stored map omitted them. If the whole groove was dropped, this
  * restores ribbons and bars too. No-op when points are already present, or
  * when there are too few frames to seal a trace.
@@ -91,7 +92,7 @@ export function restoreGroovePoints(map: HearingMap): HearingMap {
   const frames = map.frames;
   if (!frames || frames.length < 2) return map;
   try {
-    const fresh = analyseGroove(frames, map.chart?.beats ?? []);
+    const fresh = grooveFromFrames(frames, map.chart?.beats ?? []);
     if (!fresh) return map;
     return {
       ...map,
