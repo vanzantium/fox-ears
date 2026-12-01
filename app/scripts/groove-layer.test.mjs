@@ -145,7 +145,7 @@ test("groove: digest carries the GROOVE block and reads it with SKELETON", () =>
   assert.match(digest, /======== GROOVE \(SOFT · EXPERIMENTAL · UNCALIBRATED\) ========/);
   assert.match(digest, /energy\s+4+9+/); // quieter first half (4), louder second (9)
   assert.match(digest, /GROOVE BY BAR \(SOFT/);
-  assert.match(digest, /b  1 0:00\.0  E=0\.30/);
+  assert.match(digest, /b {2}1 0:00\.0 {2}E=0\.30/);
   assert.match(digest, /Read GROOVE and SKELETON together/);
   assert.match(digest, /SONAR, BAR BRIEF and GROOVE are SOFT re-readings/);
 
