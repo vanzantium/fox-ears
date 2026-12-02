@@ -85,7 +85,6 @@ export function inferChords(
   const win = Math.max(12, Math.round(winMs / dt));
   const hop = Math.max(5, Math.round((winMs * 0.32) / dt));
   const emissions: number[][] = [];
-  const alts: string[][] = [];
   const times: Array<{ t0: number; t1: number }> = [];
 
   for (let i = 0; i < frames.length; i += hop) {
@@ -127,12 +126,6 @@ export function inferChords(
       }
     }
     emissions.push(row);
-    alts.push(
-      ranked.slice(0, 3).map((r) => {
-        const st = STATES[r.idx]!;
-        return spellChord(st.root, st.suffix, flats);
-      }),
-    );
     times.push({ t0: slice[0]!.t_ms, t1: slice[slice.length - 1]!.t_ms });
   }
   if (!emissions.length) return [];
@@ -181,10 +174,13 @@ export function inferChords(
       key && tonicPc >= 0
         ? romanize(st.root, st.root, st.quality, tonicPc, key.mode)
         : null;
-    const alt = (alts[t] ?? []).find((s) => s !== spellChord(st.root, st.suffix, flats));
+    const alternateIndex = scores.findIndex((score, index) => index !== path[t] && score === second);
+    const runnerUp = alternateIndex >= 0 && alternateIndex !== path[t] ? STATES[alternateIndex] : undefined;
+    const alt = runnerUp && Math.abs(chosen - second) < 0.10
+      ? spellChord(runnerUp.root, runnerUp.suffix, flats) : undefined;
     raw.push({
       t_ms: tm.t0,
-      dur_ms: Math.max(400, tm.t1 - tm.t0),
+      dur_ms: Math.min(tm.t1, times[t + 1]?.t0 ?? tm.t1) - tm.t0,
       symbol: spellChord(st.root, st.suffix, flats),
       root: spellPc(st.root, flats),
       quality: st.quality,
@@ -202,10 +198,13 @@ export function inferChords(
   const merged: ChordEvent[] = [];
   for (const c of raw) {
     const prev = merged[merged.length - 1];
-    if (prev && prev.symbol === c.symbol) {
+    if (prev && prev.symbol === c.symbol && prev.t_ms + prev.dur_ms === c.t_ms) {
       prev.dur_ms = c.t_ms + c.dur_ms - prev.t_ms;
-      prev.confidence = Math.max(prev.confidence, c.confidence);
+      if (c.confidence > prev.confidence) {
+        prev.confidence = c.confidence;
+        prev.alternate = c.alternate;
+      }
     } else merged.push({ ...c });
   }
-  return merged.filter((c) => c.dur_ms >= 2000);
+  return merged;
 }
