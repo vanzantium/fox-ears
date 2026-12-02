@@ -126,3 +126,27 @@ test("phone stereo: a decorrelated two-mic voice really measures wide", () => {
   assert.ok(f.peaks >= VOCAL_TUNING.minPeaksMono, `peaks ${f.peaks}`);
   assert.ok(vocalMask(Array(20).fill(f)).every(Boolean), "the chart mask hears it");
 });
+
+// 2026-12-02: the section and key layers build this mask on the 10 ms grid.
+// The smoothing was counted in frames (7-frame median, 6-frame minimum run,
+// tuned on 80 ms frames), so on the grid it shrank to 70 ms and 60 ms and the
+// mask came out in 0.16-0.33 s pieces. With frameMs it covers the same time.
+test("vocal mask smooths the same time span on the 10 ms grid as on 80 ms frames", () => {
+  const on = { sideDb: -15, midDb: 40, peaks: 8 };
+  const off = { sideDb: 0, midDb: 10, peaks: 1 };
+  // Phrases with a 240 ms blip of noise between them and a 240 ms false start.
+  const feats80 = [
+    ...Array(20).fill(off), ...Array(3).fill(on), ...Array(20).fill(off),
+    ...Array(30).fill(on), ...Array(2).fill(off), ...Array(30).fill(on), ...Array(20).fill(off),
+  ];
+  const grid = feats80.flatMap((f) => Array(8).fill(f));
+  const m80 = vocalMask(feats80);
+  const mGrid = vocalMask(grid, { frameMs: 10 });
+  const agree = mGrid.filter((v, i) => v === m80[Math.floor(i / 8)]).length / mGrid.length;
+  assert.ok(agree >= 0.98, `grid mask agrees with the 80 ms mask on ${(agree * 100).toFixed(1)} % of frames`);
+  const runs = (m) => m.reduce((n, v, i) => n + (v && !m[i - 1] ? 1 : 0), 0);
+  assert.equal(runs(mGrid), runs(m80), "same phrases");
+  assert.equal(mGrid.slice(20 * 8, 23 * 8).some(Boolean), false, "the 240 ms false start is dropped on the grid too");
+  // Without frameMs the grid mask keeps the 240 ms blip: the old behaviour.
+  assert.ok(vocalMask(grid).slice(20 * 8, 23 * 8).some(Boolean), "counted in grid frames, the blip survived");
+});
