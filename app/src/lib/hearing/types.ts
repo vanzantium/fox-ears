@@ -254,6 +254,12 @@ export type SongChart = {
    * of the groove, not instead of it.
    */
   groove?: import("./groove").GrooveReading;
+  /**
+   * Device library only: the groove was dropped to fit the browser quota, and
+   * this records the verified recipe to rebuild it (never set when a rebuild
+   * could not be verified; in that case the groove is kept).
+   */
+  groove_dropped?: import("./groove").GrooveReconstruction;
   melody: Array<{ t_ms: number; midi: number; name: string }>;
   vocal_regions: Array<{ t_start_ms: number; t_end_ms: number; likelihood: number }>;
   lyrics: {

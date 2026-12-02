@@ -32,6 +32,49 @@ import { PC_NAMES } from "./sonofield";
 export const GROOVE_CAVEAT =
   "EXPERIMENTAL, uncalibrated on real songs. A compact trace of the heard shape; never edits key, tempo, chords or sections. Labels sit on top of the groove, not instead of it.";
 
+/**
+ * Version of the groove algorithm: bump whenever analyseGroove would produce
+ * different points, ribbons or bars for the same frames (hop, gates, scaling,
+ * bar grid). The device library stamps it on a map when it drops the points,
+ * and refuses to substitute a rebuild made by a different version. A test pins
+ * a fixture digest so a silent change fails loudly.
+ */
+export const GROOVE_ALGORITHM_VERSION = "groove-1.1+brightness-rel-2026-12-01";
+
+/** Cheap sync fingerprint (two FNV-1a 32-bit lanes) of a point list. Not cryptographic. */
+export function groovePointsDigest(points: ReadonlyArray<unknown>): string {
+  const str = JSON.stringify(points);
+  let a = 0x811c9dc5;
+  let b = 0x01000193 ^ 0x9747b28c;
+  for (let i = 0; i < str.length; i++) {
+    const c = str.charCodeAt(i);
+    a = Math.imul(a ^ c, 0x01000193) >>> 0;
+    b = Math.imul(b ^ (c + i), 0x85ebca6b) >>> 0;
+  }
+  return `${a.toString(16).padStart(8, "0")}${b.toString(16).padStart(8, "0")}:${points.length}`;
+}
+
+/**
+ * How a dropped groove can be rebuilt, recorded at the moment the library
+ * verified that a rebuild reproduces the sealed points exactly.
+ */
+export type GrooveReconstruction = {
+  algorithm_version: string;
+  /** What the rebuild reads: stored frames and chart.beats through the chart's tuned 10 ms grid. */
+  source: "frames+chart.beats via chartGrid";
+  n_points: number;
+  points_digest: string;
+  verified_at: string;
+};
+
+export type GroovePointsStatus =
+  | "present"
+  | "rebuilt-verified"
+  | "unavailable-no-frames"
+  | "unavailable-rebuild-failed"
+  | "unavailable-algorithm-changed"
+  | "unavailable-digest-mismatch";
+
 export const GROOVE_TUNING = {
   /** Hop between groove points, ms (research: 20–50 ms). */
   hopMs: 40,
@@ -100,6 +143,10 @@ export type GrooveReading = {
    * frames and beats on load.
    */
   points_omitted?: boolean;
+  /** Set by the device library when it dropped the points: proof a rebuild matches. */
+  reconstruction?: GrooveReconstruction;
+  /** What happened to the points on the last reopen (device library only). */
+  points_status?: GroovePointsStatus;
   /** Scannable ribbons, one character per ribbon step (see ribbon_step_ms). */
   ribbons: { energy: string; brightness: string; pitch: string; chroma: string };
   ribbon_step_ms: number;
