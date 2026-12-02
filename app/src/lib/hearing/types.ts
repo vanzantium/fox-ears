@@ -263,7 +263,10 @@ export type SongChart = {
   groove_dropped?: import("./groove").GrooveReconstruction;
   melody: Array<{ t_ms: number; midi: number; name: string }>;
   vocal_regions: Array<{ t_start_ms: number; t_end_ms: number; likelihood: number }>;
+  /** Optional CPU rulebook cues from explicitly aligned phonemes. */
+  mouth?: ReturnType<typeof import("./mouth").buildMouthTimeline>;
   lyrics: {
+    words?: import("./mouth").TimedWord[];
     source: "none" | "pasted" | "speech" | "published";
     text: string;
     lines: LyricLine[];
