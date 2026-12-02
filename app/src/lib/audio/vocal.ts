@@ -192,6 +192,10 @@ export class LoudFollower {
   }
 }
 
+/** Hysteresis thresholds for the whole-song mask (SOFT score, see vocalScore). */
+const VOCAL_ENTER_SCORE = 0.5;
+const VOCAL_EXIT_SCORE = 0.3;
+
 /** Whole-song vocal mask for the chart: song p95, median smoothing, min run. */
 export function vocalMask(feats: Array<VocalFeatures | null>): boolean[] {
   const mids = feats.filter((f): f is VocalFeatures => f !== null).map((f) => f.midDb).sort((a, b) => a - b);
@@ -206,11 +210,18 @@ export function vocalMask(feats: Array<VocalFeatures | null>): boolean[] {
   const side = feats.map((f) => (f ? f.sideDb : 0));
   const mid = feats.map((f) => (f ? f.midDb : -120));
   const pk = feats.map((f) => (f ? f.peaks : 0));
-  const raw = feats.map((f, i) =>
-    f === null
-      ? false
-      : vocalCuesPass({ sideDb: med(side, i), midDb: med(mid, i), peaks: med(pk, i) }, loud),
-  );
+  // Soft score with hysteresis instead of a hard AND of three cues: a frame
+  // enters the vocal state at score >= 0.5 and stays until it falls below 0.3,
+  // so one wobbly cue no longer chops a held phrase into pieces. The centre cue
+  // stays at its fixed threshold: a song-relative centre was measured to
+  // *tighten* the gate on all four reference songs, so it is held back until it
+  // can be tested on real speech.
+  let active = false;
+  const raw = feats.map((f, i) => {
+    const score = f === null ? 0 : vocalScore({ sideDb: med(side, i), midDb: med(mid, i), peaks: med(pk, i) }, loud);
+    active = score >= (active ? VOCAL_EXIT_SCORE : VOCAL_ENTER_SCORE);
+    return active;
+  });
   const out = raw.slice();
   for (let i = 0; i < raw.length; ) {
     if (!raw[i]) {
