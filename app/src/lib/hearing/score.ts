@@ -56,20 +56,38 @@ export function emptyChart(): SongChart {
   };
 }
 
+/**
+ * The tuning-corrected 10 ms grid that key, sections, sonar and the groove
+ * read. One function so anything that rebuilds a layer later (the device
+ * library reopening a map) gets exactly the frames buildChart used.
+ */
+export function chartGrid(frames: HearingFrame[]) {
+  const tuning = estimateTuningFromFrames(frames);
+  const tuned = applyTuningToFrames(frames, tuning);
+  return { tuning, tuned, gridFrames: resampleOntoSpectralGrid(tuned) };
+}
+
+/**
+ * Rebuild the groove from stored frames and beats the same way buildChart
+ * sealed it. Running analyseGroove on the raw 80 ms frames instead gives a
+ * different trace (about half the points, different bars and energy ribbon).
+ */
+export function grooveFromFrames(frames: HearingFrame[], beats: number[]) {
+  return analyseGroove(chartGrid(frames).gridFrames, beats);
+}
+
 export function buildChart(
   frames: HearingFrame[],
   lyrics: { source: SongChart["lyrics"]["source"]; text: string; lines: LyricLine[] },
   pass?: PassOptions,
 ): SongChart {
-  const tuning = estimateTuningFromFrames(frames);
-  const tuned = applyTuningToFrames(frames, tuning);
+  const { tuning, tuned, gridFrames } = chartGrid(frames);
   const notes = segmentNotes(tuned);
   const { tempo, onsetMs } = chartTempo(tuned);
   const lastT = tuned[tuned.length - 1]?.t_ms ?? 0;
   const beats = tempo?.bpm ? beatGridAligned(lastT, tempo.bpm, onsetMs) : [];
   // Key and sections read a fixed 10 ms audio-clock grid so display rate
   // (and per-read analyser smoothing) cannot change the answer.
-  const gridFrames = resampleOntoSpectralGrid(tuned);
   const rel = chromaReliability(gridFrames.map((f) => ({ chroma: f.chroma })));
   const vMaskGrid = chartVocalMask(gridFrames);
   const vMask = chartVocalMask(tuned);

@@ -94,6 +94,12 @@ export type GrooveReading = {
   /** Voiced pitch range the pitch ribbon digits span (null when never voiced). */
   pitch_range: { low: number; high: number } | null;
   points: GroovePoint[];
+  /**
+   * True when this reading was stored without `points` (the device library
+   * drops them to stay small). `restoreGroovePoints` rebuilds them from
+   * frames and beats on load.
+   */
+  points_omitted?: boolean;
   /** Scannable ribbons, one character per ribbon step (see ribbon_step_ms). */
   ribbons: { energy: string; brightness: string; pitch: string; chroma: string };
   ribbon_step_ms: number;
