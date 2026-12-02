@@ -254,6 +254,13 @@ export type SongChart = {
    * of the groove, not instead of it.
    */
   groove?: import("./groove").GrooveReading;
+  /**
+   * Legacy, read-only: earlier candidates of the device-library guard could
+   * drop the whole groove (ribbons and bars too) and leave this recipe. New
+   * saves never write it. Reopen still honours it when the record verifies,
+   * and never substitutes a different trace when it does not.
+   */
+  groove_dropped?: import("./groove").GrooveReconstruction;
   melody: Array<{ t_ms: number; midi: number; name: string }>;
   vocal_regions: Array<{ t_start_ms: number; t_end_ms: number; likelihood: number }>;
   lyrics: {

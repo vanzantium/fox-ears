@@ -19,6 +19,12 @@ export function GrooveView({ chart }: { chart: SongChart }) {
       >
         {`energy     ${g.ribbons.energy}\nbrightness ${g.ribbons.brightness}\npitch      ${g.ribbons.pitch}\nchroma     ${g.ribbons.chroma}`}
       </pre>
+      {g.points_status?.startsWith("unavailable") && (
+        <p className="text-sm text-muted leading-relaxed">
+          The full point trace could not be rebuilt on this device ({g.points_status.replace("unavailable-", "").replace(/-/g, " ")}).
+          The ribbons and bars below are the ones sealed with the map. Download the JSON from the original session for the full trace.
+        </p>
+      )}
       <div className="space-y-1 text-sm text-muted leading-relaxed">
         <p>
           <span className="text-fg">Trace:</span> {g.n_points} points at a {g.hop_ms} ms hop over{" "}

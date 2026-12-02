@@ -93,6 +93,10 @@ export function MapPanel({
     setBusy("save");
     try {
       const local = saveLocalMap(slimMap());
+      if (!local.saved && !user) {
+        toast.error(local.warning ?? "Could not save");
+        return;
+      }
       if (user) {
         await saveHearingMap({
           data: {
@@ -103,8 +107,13 @@ export function MapPanel({
           },
         });
       }
-      toast(user ? "Saved to account and this device" : "Saved on this device");
-      void local;
+      if (!local.saved) {
+        toast.warning(`Saved to your account. ${local.warning ?? "This device's library could not take it."}`);
+      } else if (local.warning) {
+        toast.warning(local.warning);
+      } else {
+        toast(user ? "Saved to account and this device" : "Saved on this device");
+      }
     } catch (err) {
       toast(err instanceof Error ? err.message : "Could not save");
     } finally {
