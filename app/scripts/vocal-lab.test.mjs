@@ -2,7 +2,7 @@
 // Runs under Node type-stripping; no bundler or audio files needed.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { vocalFeatures, vocalCuesPass, vocalMask, VOCAL_TUNING } from "../src/lib/audio/vocal.ts";
+import { vocalFeatures, vocalCuesPass, vocalMask, isCentreBlind, VOCAL_TUNING } from "../src/lib/audio/vocal.ts";
 
 const SR = 44100;
 const N = 2048;
@@ -60,4 +60,69 @@ test("vocal mask holds a phrase through a dip that the old hard gate would have 
   assert.ok(m.slice(25, 105).every(Boolean), "hysteresis keeps one phrase");
   assert.equal(m.slice(0, 15).some(Boolean), false);
   assert.equal(m.slice(115).some(Boolean), false);
+});
+
+// 2026-12-02, Riven's raw phone recordings: talk-98 (98 s of clear speech)
+// read as no voice at all. Its side/mid sat at -3.5 dB median (p10 -4.7, p90
+// -0.9): a phone's two mics are decorrelated, so nothing is "centred" and the
+// fixed -7 dB centre cue blocked every frame.
+
+/** Deterministic wobble so the fixtures are not flat lines. */
+const wobble = (i, amp) => amp * Math.sin(i * 1.7) * Math.cos(i * 0.31);
+
+function phoneTalk() {
+  // 12 s at 80 ms: 1.2 s syllable groups with 0.4 s pauses, side ~ -3.5 dB throughout.
+  const feats = [];
+  const speech = [];
+  for (let i = 0; i < 150; i++) {
+    const on = i % 20 < 15;
+    speech.push(on);
+    feats.push({ sideDb: -3.5 + wobble(i, 1.2), midDb: on ? 40 + wobble(i, 2) : 18, peaks: on ? 9 : 1 });
+  }
+  return { feats, speech };
+}
+
+test("phone stereo: a clip with no usable centre is scored on the mono branch, not silenced", () => {
+  const { feats, speech } = phoneTalk();
+  assert.equal(isCentreBlind(feats), true);
+  // The per-frame hard gate (centre cue at -7 dB) still blocks every frame:
+  assert.equal(feats.some((f) => vocalCuesPass(f, 40)), false, "fixed centre cue is blind here");
+  const m = vocalMask(feats);
+  const hits = speech.filter((on, i) => on && m[i]).length;
+  const speechN = speech.filter(Boolean).length;
+  assert.ok(hits / speechN >= 0.8, `speech covered ${hits}/${speechN}`);
+  const falsePause = speech.filter((on, i) => !on && m[i]).length;
+  assert.ok(falsePause <= 0.5 * speech.filter((on) => !on).length, `pauses marked ${falsePause}`);
+});
+
+test("phone stereo: a studio mix keeps the centre cue (wide instrumental frames stay off)", () => {
+  // Median side about -9 dB, like the four reference songs (-7.8 to -9.2).
+  const feats = [];
+  for (let i = 0; i < 150; i++) {
+    const vocal = i < 100;
+    feats.push(vocal ? { sideDb: -12 + wobble(i, 1), midDb: 40, peaks: 9 } : { sideDb: -4 + wobble(i, 1), midDb: 40, peaks: 9 });
+  }
+  assert.equal(isCentreBlind(feats), false);
+  const m = vocalMask(feats);
+  assert.ok(m.slice(10, 95).every(Boolean), "centred vocal on");
+  assert.equal(m.slice(110).some(Boolean), false, "wide, loud, harmonic instrumental stays off");
+});
+
+test("phone stereo: a decorrelated two-mic voice really measures wide", () => {
+  // Same harmonic source reaching two mics ~0.6 ms apart: the side channel
+  // carries most of the upper harmonics, so side/mid lands near 0 dB.
+  const L = new Float32Array(N);
+  const R = new Float32Array(N);
+  const lag = Math.round(0.0006 * SR);
+  for (let i = 0; i < N; i++) {
+    const at = (k) => { let v = 0; for (let h = 1; h <= 16; h++) v += Math.sin((2 * Math.PI * 150 * h * k) / SR) / h; return v * 0.2; };
+    L[i] = at(i);
+    R[i] = at(i - lag);
+  }
+  const f = vocalFeatures(L, R, SR);
+  assert.ok(f.sideDb > VOCAL_TUNING.wideSideDb, `side ${f.sideDb} dB`);
+  assert.equal(vocalCuesPass(f, f.midDb), false, "the fixed centre cue rejects it");
+  assert.equal(isCentreBlind(Array(10).fill(f)), true);
+  assert.ok(f.peaks >= VOCAL_TUNING.minPeaksMono, `peaks ${f.peaks}`);
+  assert.ok(vocalMask(Array(20).fill(f)).every(Boolean), "the chart mask hears it");
 });

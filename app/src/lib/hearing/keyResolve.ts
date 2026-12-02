@@ -23,6 +23,19 @@ export const KEY_TUNING = {
   closeCall: 0.1,
   /** Final window used as a cadence / "home" clue (not a sole decider). */
   cadenceMs: 4000,
+  /**
+   * 2026-12-02 (campfire G major / B minor flip): keys whose profile r is
+   * within this of the top are a near-tie. Moving the first section cut by
+   * 2 s swung the profile by under 0.01, so a gap this small is noise and
+   * the profile alone must not pick the headline key.
+   */
+  nearTie: 0.03,
+  /** Window for the key-free triad read that splits a near-tie (anchored at 0 ms, not at section cuts). */
+  triadWinMs: 2000,
+  /** Triad-fit lead needed to split a near-tie on chords; less falls back to the stable profile. */
+  triadMargin: 0.08,
+  /** Extra triad-fit credit for a window sitting on the candidate's own tonic chord. */
+  tonicTriadBonus: 0.5,
 } as const;
 
 export const KEY_ROLES = [
@@ -67,9 +80,20 @@ export function introEndMs(sections: SongSection[], lastT: number): number {
   return lastT * KEY_TUNING.introFallbackFrac;
 }
 
+/** Intro weight at t: a hard step at introEnd, or (introRamp) a ramp from introWeight up to 1 between two times. */
+function introWeightAt(t: number, opts: { introEnd?: number; introRamp?: [number, number] }): number {
+  if (opts.introRamp) {
+    const [a, b] = opts.introRamp;
+    if (t < a) return KEY_TUNING.introWeight;
+    if (t >= b || b <= a) return 1;
+    return KEY_TUNING.introWeight + ((1 - KEY_TUNING.introWeight) * (t - a)) / (b - a);
+  }
+  return opts.introEnd != null && t < opts.introEnd ? KEY_TUNING.introWeight : 1;
+}
+
 export function accumulateProfile(
   frames: HearingFrame[],
-  opts: { from?: number; until?: number; introEnd?: number } = {},
+  opts: { from?: number; until?: number; introEnd?: number; introRamp?: [number, number] } = {},
 ): { a: number[]; b: number[]; mixed: number[]; n: number } {
   const acc = new Array<number>(12).fill(0);
   const bass = new Array<number>(12).fill(0);
@@ -81,7 +105,7 @@ export function accumulateProfile(
     if (!ch || ch.length !== 12) continue;
     const sum = ch.reduce((s, v) => s + v, 0);
     if (sum < 0.05) continue;
-    const w = opts.introEnd != null && f.t_ms < opts.introEnd ? KEY_TUNING.introWeight : 1;
+    const w = introWeightAt(f.t_ms, opts);
     for (let i = 0; i < 12; i++) acc[i] = (acc[i] ?? 0) + (ch[i] ?? 0) * w;
     const bc = f.bass_chroma;
     if (bc && bc.length === 12) {
@@ -244,12 +268,34 @@ export type KeyChange = { t_start_ms: number; t_end_ms: number; tonic: string; m
 export type Borrowing = { degree: string; t_start_ms: number; t_end_ms: number; bars: number; tonic_held: boolean };
 export type ModeTag = { name: "Mixolydian" | "Dorian" | "Lydian" | "Phrygian"; why: string; label: "SOFT" };
 
+export type NearTie = {
+  /** The keys within KEY_TUNING.nearTie of the profile top, with the boundary-free evidence used to split them. */
+  candidates: Array<{ tonic: string; mode: "major" | "minor"; corr: number; stable_corr: number; triad_fit: number }>;
+  winner: { tonic: string; mode: "major" | "minor" };
+  /** triad_fit: the chords decided it. stable_profile: they could not, so the boundary-free profile did (status UNRESOLVED). */
+  by: "triad_fit" | "stable_profile";
+};
+
+export type ProfileSplit = {
+  /** Top key of the section-free profile (intro ramp, no cuts). */
+  stable: { tonic: string; mode: "major" | "minor"; corr: number };
+  /** Top key with the intro discount ending at the first section cut. */
+  sectioned: { tonic: string; mode: "major" | "minor"; corr: number };
+  /** The sectioned top's lead over the stable top, inside the sectioned profile. */
+  lead: number;
+  used: "stable" | "sectioned";
+};
+
 export type KeyDetail = {
   third_test: ThirdTest | null;
   relative: RelativeCheck | null;
   modulations: KeyChange[];
   borrowing: Borrowing[];
   mode_tag: ModeTag | null;
+  /** Present only when the section-free profile's top keys were a near-tie. */
+  near_tie?: NearTie;
+  /** Present only when the section-free and sectioned profiles disagree on the top key. */
+  profile_split?: ProfileSplit;
 };
 
 const r3 = (x: number) => Math.round(x * 1000) / 1000;
@@ -483,6 +529,183 @@ export function modeTag(a: number[], tonicPc: number, mode: "major" | "minor"): 
   return null;
 }
 
+/* ------------------------------------------------------------------------ *
+ * Near-tie guard (2026-12-02). On the campfire take, G major and B minor sat
+ * at r 0.66 each; the #20 vocal gate moved the first section cut from 14 s
+ * to 12 s, the intro discount window moved with it, and the headline flipped
+ * to B minor while the chords (G Am G D C G D C Bm G) stayed the same. A
+ * near-tie is now split by evidence that does not depend on section cuts:
+ * which key the song's own triads fit, then a profile with a fixed intro
+ * window. Neither moves when a section boundary moves.
+ * ------------------------------------------------------------------------ */
+
+export type WindowTriad = { root: number; quality: "maj" | "min" };
+
+const TRIAD_STEPS = { maj: [0, 4, 7], min: [0, 3, 7] } as const;
+/** Diatonic triads by scale degree. Minor includes the harmonic-minor V. */
+const DIATONIC: Record<"major" | "minor", Array<[number, "maj" | "min"]>> = {
+  major: [[0, "maj"], [2, "min"], [4, "min"], [5, "maj"], [7, "maj"], [9, "min"]],
+  minor: [[0, "min"], [3, "maj"], [5, "min"], [7, "min"], [7, "maj"], [8, "maj"], [10, "maj"]],
+};
+
+function triadScore(chroma: number[], bass: number[], root: number, quality: "maj" | "min"): number {
+  let dot = 0;
+  let norm = 0;
+  for (let i = 0; i < 12; i++) norm += (chroma[i] ?? 0) ** 2;
+  for (const s of TRIAD_STEPS[quality]) dot += chroma[(root + s) % 12] ?? 0;
+  const cos = norm > 0 ? dot / Math.sqrt(norm * 3) : 0;
+  const bSum = bass.reduce((s, v) => s + v, 0);
+  const bassOnRoot = bSum > 0 && topPc(bass) === root && (bass[root] ?? 0) / bSum > 0.2;
+  return cos + (bassOnRoot ? 0.15 : 0);
+}
+
+/**
+ * Best major/minor triad per fixed window, read with no key prior (unlike
+ * inferChords, which leans on the key). Windows start at 0 ms, so a moved
+ * section cut cannot change them. Windows less than a quarter voiced are skipped.
+ */
+export function windowTriads(frames: HearingFrame[], winMs: number = KEY_TUNING.triadWinMs): WindowTriad[] {
+  const out: WindowTriad[] = [];
+  if (!frames.length || winMs <= 0) return out;
+  let w = -1;
+  let ch = new Array<number>(12).fill(0);
+  let bs = new Array<number>(12).fill(0);
+  let voiced = 0;
+  let total = 0;
+  const flush = () => {
+    if (w < 0 || total === 0 || voiced < total * 0.25) return;
+    let best: WindowTriad | null = null;
+    let bestS = -Infinity;
+    for (let r = 0; r < 12; r++) {
+      for (const q of ["maj", "min"] as const) {
+        const s = triadScore(ch, bs, r, q);
+        if (s > bestS) {
+          bestS = s;
+          best = { root: r, quality: q };
+        }
+      }
+    }
+    if (best) out.push(best);
+  };
+  for (const f of frames) {
+    const k = Math.floor(f.t_ms / winMs);
+    if (k !== w) {
+      flush();
+      w = k;
+      ch = new Array<number>(12).fill(0);
+      bs = new Array<number>(12).fill(0);
+      voiced = 0;
+      total = 0;
+    }
+    total++;
+    const c = f.chroma;
+    if (!c || c.length !== 12 || c.reduce((s, v) => s + v, 0) < 0.05) continue;
+    voiced++;
+    for (let i = 0; i < 12; i++) ch[i] = (ch[i] ?? 0) + (c[i] ?? 0);
+    const b = f.bass_chroma;
+    if (b && b.length === 12) for (let i = 0; i < 12; i++) bs[i] = (bs[i] ?? 0) + (b[i] ?? 0);
+  }
+  flush();
+  return out;
+}
+
+/** Share of windows whose triad is diatonic to the key, plus a bonus for windows on its tonic chord. */
+export function triadFit(triads: WindowTriad[], pc: number, mode: "major" | "minor"): number {
+  if (!triads.length) return 0;
+  const home = mode === "major" ? "maj" : "min";
+  let s = 0;
+  for (const t of triads) {
+    const deg = (t.root - pc + 12) % 12;
+    if (DIATONIC[mode].some(([d, q]) => d === deg && q === t.quality)) s += 1;
+    if (deg === 0 && t.quality === home) s += KEY_TUNING.tonicTriadBonus;
+  }
+  return s / triads.length;
+}
+
+/**
+ * The intro discount without section cuts: full discount over the first
+ * introFallbackFrac of the song, ramping to full weight at introMaxFrac.
+ * That spans every intro window introEndMs can return, so a moved cut
+ * cannot change it.
+ */
+export function stableProfile(frames: HearingFrame[]): ReturnType<typeof accumulateProfile> {
+  const lastT = frames[frames.length - 1]?.t_ms ?? 0;
+  return accumulateProfile(frames, { introRamp: [lastT * KEY_TUNING.introFallbackFrac, lastT * KEY_TUNING.introMaxFrac] });
+}
+
+const sameKey = (x: RankedKey, y: RankedKey) => x.pc === y.pc && x.mode === y.mode;
+const keyLabel = (r: RankedKey) => ({ tonic: PC_NAMES[r.pc] ?? "C", mode: r.mode, corr: r3(r.corr) });
+
+export type KeyStart = { pick: RankedKey; tie: NearTie | null; split: ProfileSplit | null; note: string };
+
+/**
+ * The key the resolver starts from (fifth, relative and third checks follow).
+ * Section cuts may only move it when the cut-dependent profile clearly
+ * disagrees with the cut-free one and the triads do not object:
+ *  1. Cut-free top keys within nearTie: split on triad fit, else the cut-free
+ *     profile (UNRESOLVED). Nothing here reads a section cut.
+ *  2. Cut-free top is clear and the sectioned top agrees: use it.
+ *  3. They disagree: the sectioned top wins only by at least nearTie, and only
+ *     if its triad fit is not behind by triadMargin or more; else the cut-free top.
+ * `pick` is always the entry from `ranked`, so corr/confidence keep their scale.
+ */
+export function startingKey(frames: HearingFrame[], ranked: RankedKey[]): KeyStart | null {
+  const d1 = ranked[0];
+  if (!d1) return null;
+  const stable = rankKeys(stableProfile(frames).mixed);
+  const s1 = stable[0];
+  if (!s1) return { pick: d1, tie: null, split: null, note: "" };
+  const inRanked = (r: RankedKey) => ranked.find((x) => sameKey(x, r)) ?? r;
+  const stableCorr = (r: RankedKey) => stable.find((x) => sameKey(x, r))?.corr ?? -1;
+  let triads: WindowTriad[] | null = null;
+  const fit = (r: RankedKey) => triadFit((triads ??= windowTriads(frames)), r.pc, r.mode);
+
+  const cands = stable.filter((r) => s1.corr - r.corr < KEY_TUNING.nearTie).slice(0, 4);
+  if (cands.length >= 2) {
+    const rows = cands.map((r) => ({ r, fit: fit(r), stable: r.corr }));
+    const byFit = [...rows].sort((a, b) => b.fit - a.fit || b.stable - a.stable);
+    const fitLead = (byFit[0]?.fit ?? 0) - (byFit[1]?.fit ?? 0);
+    const by: NearTie["by"] = fitLead >= KEY_TUNING.triadMargin ? "triad_fit" : "stable_profile";
+    const win = by === "triad_fit" ? byFit[0]! : rows[0]!;
+    const tie: NearTie = {
+      candidates: rows.map((x) => ({
+        tonic: PC_NAMES[x.r.pc] ?? "C",
+        mode: x.r.mode,
+        corr: r3(inRanked(x.r).corr),
+        stable_corr: r3(x.stable),
+        triad_fit: r3(x.fit),
+      })),
+      winner: { tonic: PC_NAMES[win.r.pc] ?? "C", mode: win.r.mode },
+      by,
+    };
+    const list = tie.candidates.map((c) => `${c.tonic} ${c.mode}`).join(" vs ");
+    const why =
+      by === "triad_fit"
+        ? `triad fit ${tie.candidates.map((c) => c.triad_fit).join(" vs ")}`
+        : `cut-free profile ${tie.candidates.map((c) => c.stable_corr).join(" vs ")}; triads could not split it`;
+    return { pick: inRanked(win.r), tie, split: null, note: `near-tie: ${list} → ${tie.winner.tonic} ${tie.winner.mode} on ${why}` };
+  }
+
+  if (sameKey(d1, s1)) return { pick: d1, tie: null, split: null, note: "" };
+
+  const sInRanked = inRanked(s1);
+  const lead = d1.corr - sInRanked.corr;
+  const triadsOk = fit(d1) > fit(s1) - KEY_TUNING.triadMargin;
+  const useSectioned = lead >= KEY_TUNING.nearTie && triadsOk;
+  const split: ProfileSplit = {
+    stable: keyLabel({ ...s1, corr: stableCorr(s1) }),
+    sectioned: keyLabel(d1),
+    lead: r3(lead),
+    used: useSectioned ? "sectioned" : "stable",
+  };
+  const dName = `${PC_NAMES[d1.pc]} ${d1.mode}`;
+  const sName = `${PC_NAMES[s1.pc]} ${s1.mode}`;
+  const note = useSectioned
+    ? `intro cut favours ${dName} over cut-free ${sName} by ${r3(lead)}`
+    : `kept cut-free ${sName} over ${dName} (intro-cut lead ${r3(lead)}${triadsOk ? "" : `, triad fit ${r3(fit(d1))} vs ${r3(fit(s1))}`})`;
+  return { pick: useSectioned ? d1 : sInRanked, tie: null, split, note };
+}
+
 export function estimateKeyDetailed(
   frames: HearingFrame[],
   sections: SongChart["sections"] = [],
@@ -492,10 +715,15 @@ export function estimateKeyDetailed(
   const introEnd = introEndMs(sections, lastT);
   const whole = accumulateProfile(frames, { introEnd });
   const ranked = rankKeys(whole.mixed);
-  const top = ranked[0];
+  const profileTop = ranked[0];
   const emptyDetail: KeyDetail = { third_test: null, relative: null, modulations: [], borrowing: [], mode_tag: null };
   const empty: KeyEstimate = { key: null, status: "UNRESOLVED", note: "no voiced chroma", hypotheses: [], introEnd, detail: emptyDetail };
-  if (!top || top.corr < 0.12 || whole.n === 0) return empty;
+  if (!profileTop || profileTop.corr < 0.12 || whole.n === 0) return empty;
+
+  // The starting key must not move with the section cuts unless the
+  // cut-dependent profile clearly disagrees (see startingKey).
+  const start = startingKey(frames, ranked);
+  const top = start?.pick ?? profileTop;
 
   const intro = accumulateProfile(frames, { until: introEnd });
   const cadenceFrom = Math.max(0, lastT - KEY_TUNING.cadenceMs);
@@ -585,6 +813,18 @@ export function estimateKeyDetailed(
     break;
   }
 
+  // A near-tie the triads could not split stays UNRESOLVED (the cut-free profile
+  // only says which reading to prefer), unless it was a fifth pair and the
+  // tonic-vs-dominant votes above settled exactly that pair.
+  if (start?.tie?.by === "stable_profile") {
+    const pair = new Set(start.tie.candidates.map((c) => `${c.tonic} ${c.mode}`));
+    const fifthPair = fifthCounterpart
+      ? new Set([`${PC_NAMES[top.pc]} ${top.mode}`, `${PC_NAMES[fifthCounterpart.pc]} ${fifthCounterpart.mode}`])
+      : null;
+    const settledByFifth = status === "RESOLVED" && fifthPair != null && pair.size === 2 && [...pair].every((k) => fifthPair.has(k));
+    if (!settledByFifth) status = "UNRESOLVED";
+  }
+
   const fifthDecided = fifthCounterpart != null;
   const cadenceFromMs = Math.max(0, lastT - KEY_TUNING.cadenceMs);
   let relative: RelativeCheck | null = null;
@@ -656,6 +896,9 @@ export function estimateKeyDetailed(
   }
   if (tag) note = `${note}; mode colour ${tag.name} (SOFT)`;
   const detail: KeyDetail = { third_test: third, relative, modulations: bvm.modulations, borrowing: bvm.borrowing, mode_tag: tag };
+  if (start?.tie) detail.near_tie = start.tie;
+  if (start?.split) detail.profile_split = start.split;
+  if (start?.note) note = `${start.note}; ${note}`;
 
   const hypotheses: KeyHypothesis[] = [];
   const global = hyp(pick, "global_key");

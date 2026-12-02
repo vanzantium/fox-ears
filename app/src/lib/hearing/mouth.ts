@@ -18,6 +18,42 @@ const teeth = new Set(["L", "TH", "DH", "T", "D", "N"]);
  * further out is still a RangeError: that is a wrong input, not a sloppy one.
  */
 export const ALIGN_TOLERANCE_MS = 150;
+/**
+ * Whisper sometimes stamps a word with start == end (4 of 994 words on
+ * Riven's 2026-12-02 raw-recording run). That is sloppy timing, not a wrong
+ * input: the word gets this much time, cut short at the next word, and its
+ * phonemes are spread evenly over it. One that cannot get any time (the next
+ * word starts at the same instant, or it sits at the clip end) is dropped.
+ */
+export const MIN_WORD_MS = 60;
+
+/** Give zero-length words MIN_WORD_MS (clamped to the next word and the clip), or drop them. */
+export function padZeroLengthWords(words: TimedWord[], durationMs: number): TimedWord[] {
+  const out: TimedWord[] = [];
+  for (let i = 0; i < words.length; i++) {
+    const w = words[i]!;
+    if (!(Number.isFinite(w.start_ms) && w.start_ms === w.end_ms)) {
+      out.push(w);
+      continue;
+    }
+    const next = words[i + 1];
+    const nextStart = next && Number.isFinite(next.start_ms) && next.start_ms >= w.start_ms ? next.start_ms : Infinity;
+    const end = Math.min(w.start_ms + MIN_WORD_MS, nextStart, durationMs);
+    if (end <= w.start_ms) continue;
+    const n = w.phonemes.length;
+    const step = n ? (end - w.start_ms) / n : 0;
+    out.push({
+      ...w,
+      end_ms: end,
+      phonemes: w.phonemes.map((q, k) => ({
+        phone: q.phone,
+        start_ms: w.start_ms + k * step,
+        end_ms: k === n - 1 ? end : w.start_ms + (k + 1) * step,
+      })),
+    });
+  }
+  return out;
+}
 const basePhone = (phone: string) => phone.toUpperCase().replace(/[012]$/, "");
 
 function vowelShape(phone: string): MouthShape | undefined {
@@ -46,7 +82,7 @@ export function buildMouthTimeline(
     } else cues.push({ start_ms, end_ms, shape, strength });
   };
   let cursor = 0;
-  for (const raw of words) {
+  for (const raw of padZeroLengthWords(words, durationMs)) {
     const finite = Number.isFinite(raw.start_ms) && Number.isFinite(raw.end_ms);
     // Small overlap with the previous word or overhang past the clip: snap, don't throw.
     const start = finite && raw.start_ms < cursor && cursor - raw.start_ms <= ALIGN_TOLERANCE_MS ? cursor : raw.start_ms;
@@ -62,6 +98,7 @@ export function buildMouthTimeline(
       const pStart = pFinite && q.start_ms < previousEnd && previousEnd - q.start_ms <= ALIGN_TOLERANCE_MS ? previousEnd : q.start_ms;
       const pEnd = pFinite && q.end_ms > end && q.end_ms - end <= ALIGN_TOLERANCE_MS ? end : q.end_ms;
       if (pFinite && pEnd <= pStart && (q.start_ms < previousEnd || q.end_ms > end)) continue; // sliver inside the tolerance
+      if (pFinite && q.start_ms === q.end_ms && q.start_ms >= previousEnd && q.end_ms <= end) continue; // zero-length phoneme: takes no time
       if (!pFinite || pStart < previousEnd || pEnd <= pStart || pEnd > end) {
         throw new RangeError("Phonemes must be ordered and inside their word");
       }
