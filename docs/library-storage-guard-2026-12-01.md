@@ -36,19 +36,18 @@ This was chosen over IndexedDB or a second localStorage key because:
 (and Firefox's `NS_ERROR_DOM_QUOTA_REACHED`) never clobber the previous
 library: `setItem` is atomic, and we only accept a write that succeeded.
 
-Fallback order:
+Write path (updated after Arch's review of PR #19):
 
-1. Save the new map slimmed (no painting, no points). Usual case. No warning.
-2. If that will not fit, drop this map's whole groove (ribbons and bars too)
-   and warn the user. The lead sheet stays. Opening the map can still
-   rebuild the groove from frames and beats.
-3. If that will not fit, drop the groove from older maps to make room, and
-   say how many. Their lead sheets stay.
-4. If even that will not fit, do not write. The library is exactly as it
-   was. The toast tells the user to download the JSON instead.
+1. Save the new map slimmed (no painting; points omitted only after a fresh
+   verified reconstruction). Ribbons, bars and the provenance record stay.
+   Usual case. No warning.
+2. If that will not fit, do not write. The library is exactly as it was.
+   Nothing about older maps is changed. The error toast tells the user to
+   download the JSON instead.
 
-The Seal button shows a warning toast for (2) and (3), and an error toast
-for (4). A successful ordinary save still says "Saved on this device".
+There is no whole-groove eviction and no dropping of older maps' grooves.
+The Seal button shows an error toast on a refused save. A successful
+ordinary save still says "Saved on this device".
 
 ## What this does not fix
 
@@ -66,7 +65,25 @@ Added on the combined branch after #16 + #17 + #18 were integrated.
 
 - **Algorithm version.** `GROOVE_ALGORITHM_VERSION` in `groove.ts` is stamped on a map when the library drops the points. A pinned-fixture test (`algorithm fingerprint`) fails if `analyseGroove` output changes, which forces a version bump.
 - **Verify before dropping.** `slimForStorage` drops groove points only when a rebuild from the stored frames and `chart.beats` reproduces them exactly. It then records `groove.reconstruction` (version, source, point count, digest, time). If frames are missing, the rebuild differs, or it throws, the points are kept.
-- **Whole-groove drop** (`withoutGroove`, quota fallback) is allowed only for a map whose rebuild is verified, and leaves `chart.groove_dropped` (the same record). An unrebuildable groove is never dropped; if nothing fits, the save fails and the library is unchanged.
+- **Whole-groove drop removed (Arch review of PR #19).** `withoutGroove` and the quota fallback that discarded ribbons and bars (and older maps' grooves) are gone. Ribbons and bars stay with the provenance record. A stale reconstruction record (wrong version or digest) never authorizes dropping anything; only a fresh verification against the current algorithm may omit points. If the write will not fit, the save is refused and the library is unchanged.
 - **Reopen.** `restoreGroovePoints` rebuilds only when the version matches and count and digest match the record. Pre-guard maps (no record) restore only if the rebuild matches the stored point count, ribbons and bars. On any mismatch the stored ribbons and bars stay as sealed, points stay empty, and `groove.points_status` says why (`unavailable-no-frames`, `-rebuild-failed`, `-algorithm-changed`, `-digest-mismatch`). A different trace is never substituted. GrooveView shows a one-line notice.
 - Hearing output is unchanged: `analyseGroove`, `buildChart` and every chart field are untouched; the changes are additive and only the device library writes the new fields.
 - The Groove Layer stays experimental SOFT and never changes key, tempo, chords or sections. IndexedDB migration remains deferred.
+
+## Arch review of PR #19 (2026-12-01): no whole-groove eviction
+
+The reconstruction record fingerprints *points*, but the earlier
+`withoutGroove()` path used that record to authorize discarding ribbons and
+bars as well, and an existing record could survive an algorithm-version
+change. Ribbons and bars are only ~12 KB per song, so the fallback was
+removed rather than patched:
+
+- Omit points only after a *fresh* verified reconstruction.
+- Keep the sealed summaries (ribbons and bars) and the reconstruction
+  provenance on every successful save.
+- If storage is exhausted, refuse the save cleanly; existing maps are
+  untouched. The error toast still points at the JSON download.
+- A stale record never authorizes a drop. Reopen already refuses a
+  version or digest mismatch and leaves the original summaries in place.
+- IndexedDB remains the next build; this does not expand the localStorage
+  architecture.

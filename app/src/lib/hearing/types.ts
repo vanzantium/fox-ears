@@ -255,9 +255,10 @@ export type SongChart = {
    */
   groove?: import("./groove").GrooveReading;
   /**
-   * Device library only: the groove was dropped to fit the browser quota, and
-   * this records the verified recipe to rebuild it (never set when a rebuild
-   * could not be verified; in that case the groove is kept).
+   * Legacy, read-only: earlier candidates of the device-library guard could
+   * drop the whole groove (ribbons and bars too) and leave this recipe. New
+   * saves never write it. Reopen still honours it when the record verifies,
+   * and never substitutes a different trace when it does not.
    */
   groove_dropped?: import("./groove").GrooveReconstruction;
   melody: Array<{ t_ms: number; midi: number; name: string }>;

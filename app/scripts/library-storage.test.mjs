@@ -1,7 +1,8 @@
 /**
  * Device library storage guard (2026-12-01).
- * Groove points are not written to localStorage; they are rebuilt on load.
- * Writes catch QuotaExceededError and never silently drop the library.
+ * Groove points are omitted only after a verified reconstruction; ribbons and
+ * bars stay. Writes catch QuotaExceededError, never evict other maps, and never
+ * silently drop the library. A stale reconstruction record authorizes nothing.
  */
 import test from "node:test";
 import assert from "node:assert/strict";
@@ -22,7 +23,7 @@ const {
   getLocalMap,
   deleteLocalMap,
   slimForStorage,
-  withoutGroove,
+  reconstructionIsCurrent,
   restoreGroovePoints,
   isQuotaError,
   LIBRARY_STORAGE_KEY,
@@ -507,7 +508,7 @@ test("an unrebuildable groove is never dropped for space: the save fails and the
     const r = saveLocalMap(noFrames);
     assert.equal(r.saved, false);
     assert.match(r.warning, /Nothing already saved was changed/);
-    assert.match(r.warning, /could not be proven rebuildable/);
+    assert.match(r.warning, /Download the JSON/);
     assert.equal(storage._raw(), before);
   } finally { teardown(); }
 });
@@ -558,78 +559,97 @@ test("reopen after the frames were lost: flagged unavailable, ribbons and bars i
   } finally { teardown(); }
 });
 
-test("a whole groove set aside for space leaves a verified recipe and comes back on reopen", () => {
+test("a stale reconstruction record never authorizes dropping points, ribbons or bars", () => {
   installStorage();
   try {
-    const probe = realMap("squeezed");
-    const a = JSON.stringify([makeEntryLike(slimForStorage(probe))]).length;
-    const b = JSON.stringify([makeEntryLike(withoutGroove(probe))]).length;
-    assert.ok(a > b, "dropping the whole groove saves bytes");
-    // Midpoint: the slim-with-ribbons version does not fit, the grooveless one does.
-    installStorage(Math.floor((a + b) / 2) + LIBRARY_STORAGE_KEY.length);
-    const r = saveLocalMap(probe);
-    assert.equal(r.saved, true, r.warning ?? "");
-    assert.equal(r.dropped, "groove");
-    assert.match(r.warning, /rebuilt when you reopen/);
-    const stored = listLocalMaps()[0].map;
-    assert.equal(stored.chart.groove, undefined);
-    assert.equal(stored.chart.groove_dropped.algorithm_version, GROOVE_ALGORITHM_VERSION);
-    const back = getLocalMap(r.entry.id).map;
-    assert.deepEqual(back.chart.groove.points, probe.chart.groove.points);
-    assert.deepEqual(back.chart.groove.ribbons, probe.chart.groove.ribbons);
-    assert.equal(back.chart.groove_dropped, undefined);
-    assert.equal(back.chart.groove.points_status, "rebuilt-verified");
+    const map = realMap("stale-auth");
+    // Plant a stale record on a map whose points no longer match a rebuild.
+    map.chart.groove.points[3] = { ...map.chart.groove.points[3], energy: 0.987 };
+    map.chart.groove.reconstruction = {
+      algorithm_version: "groove-0.9-older",
+      source: "frames+chart.beats via chartGrid",
+      n_points: map.chart.groove.points.length,
+      points_digest: "deadbeef00000000:0",
+      verified_at: "2026-01-01T00:00:00.000Z",
+    };
+    assert.equal(reconstructionIsCurrent(map.chart.groove.reconstruction), false);
+    const sealed = clone(map.chart.groove);
+    const slim = slimForStorage(map);
+    assert.equal(slim.chart.groove.points.length, sealed.points.length, "points kept");
+    assert.deepEqual(slim.chart.groove.ribbons, sealed.ribbons);
+    assert.deepEqual(slim.chart.groove.bars, sealed.bars);
+    assert.equal(slim.chart.groove.points[3].energy, 0.987);
+    const r = saveLocalMap(map);
+    assert.equal(r.saved, true);
+    assert.equal(r.dropped, "none");
+    assert.equal(r.entry.map.chart.groove.points.length, sealed.points.length);
+    assert.deepEqual(r.entry.map.chart.groove.ribbons, sealed.ribbons);
+    assert.deepEqual(r.entry.map.chart.groove.bars, sealed.bars);
+    assert.equal(r.entry.map.chart.groove_dropped, undefined);
   } finally { teardown(); }
 });
 
-test("a set-aside groove under a different algorithm version stays set aside, with its recipe preserved", () => {
+test("original summaries are preserved across an algorithm-version change", () => {
   const storage = installStorage();
   try {
-    const probe = realMap("setaside");
-    const a = JSON.stringify([makeEntryLike(slimForStorage(probe))]).length;
-    const b = JSON.stringify([makeEntryLike(withoutGroove(probe))]).length;
-    storage._setLimit(Math.floor((a + b) / 2) + LIBRARY_STORAGE_KEY.length);
-    const r = saveLocalMap(probe);
-    assert.equal(r.dropped, "groove");
-    storage._setLimit(Infinity);
+    const map = realMap("summaries");
+    const sealed = clone(map.chart.groove);
+    const r = saveLocalMap(map);
     const lib = JSON.parse(storage._raw());
-    lib[0].map.chart.groove_dropped.algorithm_version = "groove-0.9-older";
+    const storedRibbons = clone(lib[0].map.chart.groove.ribbons);
+    const storedBars = clone(lib[0].map.chart.groove.bars);
+    assert.deepEqual(storedRibbons, sealed.ribbons);
+    assert.deepEqual(storedBars, sealed.bars);
+    lib[0].map.chart.groove.reconstruction.algorithm_version = "groove-0.9-older";
     storage.setItem(LIBRARY_STORAGE_KEY, JSON.stringify(lib));
-    const m = getLocalMap(r.entry.id).map;
-    assert.equal(m.chart.groove, undefined, "nothing substituted");
-    assert.equal(m.chart.groove_dropped.algorithm_version, "groove-0.9-older", "recipe preserved");
+
+    // Reopen keeps the sealed summaries and does not substitute a new trace.
+    const g = getLocalMap(r.entry.id).map.chart.groove;
+    assert.equal(g.points_status, "unavailable-algorithm-changed");
+    assert.equal(g.points.length, 0);
+    assert.deepEqual(g.ribbons, storedRibbons);
+    assert.deepEqual(g.bars, storedBars);
+    assert.equal(reconstructionIsCurrent(g.reconstruction), false);
+
+    // A later slim/save must not drop or rewrite those summaries, even though a record exists.
+    const onDisk = JSON.parse(storage._raw())[0].map;
+    const reslim = slimForStorage(onDisk);
+    assert.deepEqual(reslim.chart.groove.ribbons, storedRibbons);
+    assert.deepEqual(reslim.chart.groove.bars, storedBars);
+    assert.equal(reslim.chart.groove.points.length, 0);
+    assert.equal(reslim.chart.groove.reconstruction.algorithm_version, "groove-0.9-older");
+    assert.equal(reslim.chart.groove_dropped, undefined);
   } finally { teardown(); }
 });
 
-test("older maps are set aside only where a rebuild is proven; an unrebuildable older groove stays whole", () => {
+test("a tight save does not evict other maps, even when dropping their grooves would make room", () => {
   const storage = installStorage();
   try {
-    // Older map A: rebuildable. Older map B: no frames, so its groove must be kept.
     const A = realMap("older-a", { pad: 20_000 });
     const B = realMap("older-b", { pad: 20_000 });
-    B.frames = [];
     assert.equal(saveLocalMap(A).saved, true);
     assert.equal(saveLocalMap(B).saved, true);
-    const full = storage._raw();
-    // Incoming has no frames, so its own groove cannot be set aside either: only older-a can give way.
-    const incoming = realMap("incoming", { pad: 20_000 });
-    incoming.frames = [];
-    // Room for older-a's groove going away, but not for anything else.
-    const lib = JSON.parse(full);
-    const aOnly = lib.map((e) => (e.title === "older-a" ? { ...e, map: withoutGroove(e.map) } : e));
+    const before = storage._raw();
+    const lib = JSON.parse(before);
+    assert.ok(lib.every((e) => e.map.chart.groove && e.map.chart.groove.ribbons));
+
+    const incoming = realMap("incoming", { pad: 80_000 });
+    // Cap just under what the incoming slim map plus the two existing maps needs,
+    // so only evicting an older groove (which we no longer do) could have made it fit.
     const slimIncoming = makeEntryLike(slimForStorage(incoming));
-    const cap = JSON.stringify([slimIncoming, ...aOnly]).length + 200;
-    assert.ok(cap < JSON.stringify([slimIncoming, ...lib]).length, "fixture needs older-a's groove to go");
-    assert.equal(withoutGroove(incoming), null, "incoming is unrebuildable");
-    storage._setLimit(cap + LIBRARY_STORAGE_KEY.length);
+    const needed = JSON.stringify([slimIncoming, ...lib]).length;
+    storage._setLimit(needed - 2000 + LIBRARY_STORAGE_KEY.length);
     const r = saveLocalMap(incoming);
-    assert.equal(r.saved, true, r.warning ?? "");
-    assert.equal(r.slimmedOlder, 1);
-    const all = listLocalMaps();
-    assert.equal(all.find((e) => e.title === "older-a").map.chart.groove, undefined);
-    assert.ok(all.find((e) => e.title === "older-a").map.chart.groove_dropped);
-    const b = all.find((e) => e.title === "older-b").map.chart.groove;
-    assert.equal(b.points.length, B.chart.groove.points.length, "unrebuildable groove kept with its points");
+    assert.equal(r.saved, false);
+    assert.equal(r.dropped, "none");
+    assert.equal(r.slimmedOlder, 0);
+    assert.match(r.warning, /Nothing already saved was changed/);
+    assert.match(r.warning, /Download the JSON/);
+    assert.equal(storage._raw(), before, "existing maps are byte-identical");
+    const still = listLocalMaps();
+    assert.equal(still.length, 2);
+    assert.ok(still.find((e) => e.title === "older-a").map.chart.groove.ribbons);
+    assert.ok(still.find((e) => e.title === "older-b").map.chart.groove.ribbons);
   } finally { teardown(); }
 });
 

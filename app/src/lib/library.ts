@@ -21,19 +21,20 @@ export type LibraryEntry = {
 };
 
 /**
- * What we had to drop so the map would fit in this browser's local library.
- * `none` means the write kept the same fields we always persist (lead sheet,
- * frames, ribbons and bars). Points are left out only when a verified rebuild
- * from frames + beats exists; they are restored on load.
+ * What we had to drop so the map would fit. After Arch's 2026-12-01 review of
+ * PR #19, the whole-groove eviction fallback is gone: we never drop ribbons or
+ * bars, and we never evict older maps, so a successful save is always `"none"`.
+ * Points are left out only when a *fresh* verified rebuild from frames + beats
+ * exists; they are restored on load.
  */
-export type LibraryDrop = "none" | "groove";
+export type LibraryDrop = "none";
 
 export type SaveMapResult = {
   entry: LibraryEntry;
   /** False when the write would not fit; the existing library is unchanged. */
   saved: boolean;
   dropped: LibraryDrop;
-  /** Older maps whose groove (ribbons and bars included) we dropped to make room. */
+  /** Always 0: older maps are never evicted or stripped of their groove. */
   slimmedOlder: number;
   /** A sentence to show the user, or null when nothing unusual happened. */
   warning: string | null;
@@ -93,17 +94,28 @@ function verifiedReconstruction(map: HearingMap, g: Groove): GrooveReconstructio
   };
 }
 
+/** True only when the record was sealed by the *current* algorithm. A stale
+ * record (wrong version) never authorizes dropping anything. */
+export function reconstructionIsCurrent(record: GrooveReconstruction | undefined | null): boolean {
+  return !!record && record.algorithm_version === GROOVE_ALGORITHM_VERSION;
+}
+
 /**
- * Drop the painting and, when a rebuild is PROVEN to reproduce them, the bulky
- * groove points (ribbons and bars stay, plus a provenance record). If the
- * points cannot be rebuilt (frames missing, rebuild differs, error) they are
- * kept: existing groove data is never discarded on a guess.
+ * Drop the painting and, when a *fresh* rebuild is PROVEN to reproduce them,
+ * the bulky groove points (ribbons and bars stay, plus a new provenance
+ * record). A stored reconstruction record is never trusted on its own — if the
+ * version has changed or a rebuild no longer matches the digest, the record is
+ * left in place for diagnosis and nothing is dropped. If the points cannot be
+ * rebuilt they are kept.
  */
 export function slimForStorage(map: HearingMap): HearingMap {
   const { painting_png: _p, ...rest } = map;
   const slim = rest as HearingMap;
   const g = slim.chart?.groove;
-  if (!g || !g.points?.length) return slim;
+  if (!g) return slim;
+  // Already omitted: never drop ribbons/bars, and never refresh a stale record
+  // into a live one without the original points to re-verify against.
+  if (!g.points?.length) return slim;
   const recon = verifiedReconstruction(slim, g);
   if (!recon) return slim;
   return {
@@ -115,20 +127,6 @@ export function slimForStorage(map: HearingMap): HearingMap {
   };
 }
 
-/**
- * Drop the whole groove reading to save space, leaving a verified recipe in
- * `chart.groove_dropped`. Returns null when the groove cannot be proven
- * rebuildable, because then dropping it would lose data.
- */
-export function withoutGroove(map: HearingMap): HearingMap | null {
-  const slim = slimForStorage(map);
-  const g = slim.chart?.groove;
-  if (!g) return slim;
-  if (!g.reconstruction) return null;
-  const { groove: _g, ...chart } = slim.chart;
-  return { ...slim, chart: { ...chart, groove_dropped: g.reconstruction } };
-}
-
 function withStatus(map: HearingMap, status: GroovePointsStatus): HearingMap {
   const g = map.chart?.groove;
   if (!g) return map;
@@ -136,8 +134,8 @@ function withStatus(map: HearingMap, status: GroovePointsStatus): HearingMap {
 }
 
 /**
- * Bring back the groove points (or the whole groove) that the library dropped,
- * but only when the rebuild is verified against what was sealed:
+ * Bring back the groove points the library omitted, but only when the rebuild
+ * is verified against what was sealed:
  *  - the same algorithm version as the one that sealed it,
  *  - the same number of points and the same digest.
  * Otherwise the stored ribbons and bars are left exactly as sealed and the
@@ -206,86 +204,34 @@ function othersOf(entries: LibraryEntry[], incoming: HearingMap): LibraryEntry[]
 
 /**
  * Persist a map to this device's library. Groove points are left out only when
- * a rebuild is proven to reproduce them (see slimForStorage); otherwise they are
- * kept. If the browser is out of space we set aside this map's groove (then older
- * maps' grooves), but only where a rebuild is proven, and say so. If even that
- * will not fit, we leave the library exactly as it was and report failure.
+ * a fresh rebuild is proven to reproduce them (see slimForStorage); ribbons,
+ * bars and the provenance record stay. There is no whole-groove eviction and
+ * older maps are never stripped to make room. If the write will not fit, we
+ * leave the library exactly as it was and report failure, pointing at the
+ * JSON download.
  */
 export function saveLocalMap(map: HearingMap): SaveMapResult {
   const existing = readAll();
   const id = existing.find((e) => e.title === map.title && e.durationMs === map.duration_ms)?.id;
   const rest = othersOf(existing, map).map((e) => ({ ...e, map: slimForStorage(e.map) }));
-
-  const withRibbons = makeEntry(slimForStorage(map), id);
-  const noGrooveMap = withoutGroove(map);
-  const noGroove = noGrooveMap ? makeEntry(noGrooveMap, id) : null;
-
-  const attempts: Array<{ entries: LibraryEntry[]; dropped: LibraryDrop; slimmedOlder: number; warning: string | null }> = [
-    {
-      entries: [withRibbons, ...rest],
-      dropped: "none",
-      slimmedOlder: 0,
-      warning: null,
-    },
-  ];
-  if (noGroove) {
-    attempts.push({
-      entries: [noGroove, ...rest],
-      dropped: "groove",
-      slimmedOlder: 0,
-      warning:
-        "Saved the map, but this browser is low on space so the groove trace was left off. It can be rebuilt when you reopen the map. You can still download the full JSON.",
-    });
-  }
-
-  // Older maps: drop a groove only where a rebuild is proven; the rest stay whole.
-  let olderDropped = 0;
-  const restNoGroove = rest.map((e) => {
-    if (!e.map.chart?.groove) return e;
-    const w = withoutGroove(e.map);
-    if (!w) return e;
-    olderDropped++;
-    return { ...e, map: w };
-  });
-  if (olderDropped > 0) {
-    const plural = olderDropped === 1 ? "" : "s";
-    attempts.push({
-      entries: [withRibbons, ...restNoGroove],
-      dropped: "none",
-      slimmedOlder: olderDropped,
-      warning: `Saved the map. To make room, the groove traces were set aside on ${olderDropped} older map${plural} on this device; they rebuild when reopened. Their lead sheets are intact.`,
-    });
-    if (noGroove) {
-      attempts.push({
-        entries: [noGroove, ...restNoGroove],
-        dropped: "groove",
-        slimmedOlder: olderDropped,
-        warning: `Saved the map without its groove, and set aside the groove traces on ${olderDropped} older map${plural} to make room. They rebuild when reopened. You can still download the full JSON.`,
-      });
-    }
-  }
+  const entry = makeEntry(slimForStorage(map), id);
 
   if (typeof window === "undefined") {
-    return { entry: withRibbons, saved: false, dropped: "none", slimmedOlder: 0, warning: "No browser storage on this page." };
+    return { entry, saved: false, dropped: "none", slimmedOlder: 0, warning: "No browser storage on this page." };
   }
 
-  let lastKind: "quota" | "error" = "error";
-  for (const a of attempts) {
-    const result = tryWrite(a.entries);
-    if (result === "ok") {
-      return { entry: a.entries[0]!, saved: true, dropped: a.dropped, slimmedOlder: a.slimmedOlder, warning: a.warning };
-    }
-    lastKind = result;
+  const result = tryWrite([entry, ...rest]);
+  if (result === "ok") {
+    return { entry, saved: true, dropped: "none", slimmedOlder: 0, warning: null };
   }
-
   return {
-    entry: withRibbons,
+    entry,
     saved: false,
     dropped: "none",
     slimmedOlder: 0,
     warning:
-      lastKind === "quota"
-        ? `Could not save this map — this browser's local library is full. Nothing already saved was changed. Download the JSON to keep a copy.${noGroove || !map.chart?.groove ? "" : " Its groove trace could not be proven rebuildable here, so it was not dropped."}`
+      result === "quota"
+        ? "Could not save this map — this browser's local library is full. Nothing already saved was changed. Download the JSON to keep a copy."
         : "Could not save this map. Nothing already saved was changed.",
   };
 }
