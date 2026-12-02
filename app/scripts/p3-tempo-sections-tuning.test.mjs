@@ -178,33 +178,15 @@ test("p3 metricallyRelated covers the forgiven ratios", () => {
   assert.equal(metricallyRelated(96, 120), false);
 });
 
-test("p3 snapCutsToSchema uses a 2-bar unit of an 8-bar pop schema and drops mid-vocal cuts", () => {
-  // 96 BPM: 1 bar = 2500 ms, 2 bars = 5000, 8 bars = 20000.
-  const duration = 154_000;
-  const bpm = 96;
-  // Raw over-split cuts from the sealed read, plus a mid-vocal cut at 74.4 s / 85.8 s / 142.8 s.
-  const raw = [0, 26400, 45600, 74400, 85800, 99000, 120000, 142800, duration];
-  const vocal = [
-    { t0: 2000, t1: 25000 },
-    { t0: 27000, t1: 44000 },
-    { t0: 47000, t1: 97000 }, // verse 2: cuts at 74.4 and 85.8 go through this
-    { t0: 100000, t1: 118000 },
-    { t0: 121000, t1: 144000 }, // 142.8 cut goes through this
-  ];
-  const { cuts, note } = snapCutsToSchema(raw, bpm, duration, vocal);
-  assert.match(note, /SOFT/);
-  assert.match(note, /8-bar/);
-  // Mid-vocal cuts at 74.4, 85.8, 142.8 must not survive inside those runs.
-  for (const bad of [74400, 85800, 142800]) {
-    assert.ok(!cuts.some((c) => Math.abs(c - bad) < 400), `cut ${bad} should have been moved or dropped`);
-    const stillInside = cuts.some((c) => vocal.some((r) => c > r.t0 + 300 && c < r.t1 - 300));
-    assert.equal(stillInside, false, `a cut still sits inside a vocal run: ${cuts.join(",")}`);
+test("p3 section snapping keeps unaligned cuts stable and only nudges nearby vocal edges", () => {
+  const raw = [0, 10_400, 17_450, 27_500, 37_400, 50_000];
+  const vocal = [{ t0: 15_000, t1: 18_000 }, { t0: 25_000, t1: 31_000 }];
+  for (const bpm of [95.8, 96, 96.2]) {
+    const { cuts, note } = snapCutsToSchema(raw, bpm, 50_000, vocal);
+    assert.match(note, /SOFT/);
+    assert.ok(Math.abs(cuts[1] - 10_000) < 30);
+    assert.deepEqual(cuts.slice(2), [18_000, 27_500, 37_400, 50_000]);
   }
-  // Chorus starts (~26.4 and ~99) and the mid-song chorus/verse edges should remain close.
-  assert.ok(cuts.some((c) => Math.abs(c - 25000) <= 2500), `expected a cut near 25 s, got ${cuts}`);
-  assert.ok(cuts.some((c) => Math.abs(c - 45000) <= 2500), `expected a cut near 45 s, got ${cuts}`);
-  assert.ok(cuts.some((c) => Math.abs(c - 100000) <= 2500), `expected a cut near 100 s, got ${cuts}`);
-  assert.ok(cuts.length <= 8, `still over-split: ${cuts.length} cuts (${cuts})`);
 });
 
 test("p3 mergeOverSplitSections joins a verse family with no vocal gap, not a chorus/outro pair with a gap", () => {
