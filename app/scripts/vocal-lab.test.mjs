@@ -47,3 +47,17 @@ test("vocal mask drops runs shorter than the minimum", () => {
   assert.equal(m.slice(20, 23).some(Boolean), false);
   assert.ok(m.slice(45, 53).every(Boolean));
 });
+
+test("vocal mask holds a phrase through a dip that the old hard gate would have cut", () => {
+  const on = { sideDb: -15, midDb: 40, peaks: 8 };
+  const off = { sideDb: 0, midDb: 10, peaks: 1 };
+  // A held phrase whose centre cue drifts to a borderline -6 dB for ~0.4 s (a wider double or a quiet moment).
+  const dip = { sideDb: -6, midDb: 40, peaks: 8 };
+  const feats = [...Array(20).fill(off), ...Array(25).fill(on), ...Array(40).fill(dip), ...Array(25).fill(on), ...Array(20).fill(off)];
+  const hard = feats.map((f) => vocalCuesPass(f, 40));
+  assert.equal(hard.slice(45, 85).some(Boolean), false, "the hard AND drops the dip");
+  const m = vocalMask(feats);
+  assert.ok(m.slice(25, 105).every(Boolean), "hysteresis keeps one phrase");
+  assert.equal(m.slice(0, 15).some(Boolean), false);
+  assert.equal(m.slice(115).some(Boolean), false);
+});

@@ -1,0 +1,16 @@
+{
+  "duration_ms": 1500,
+  "words": [
+    {
+      "text": "moon",
+      "start_ms": 200,
+      "end_ms": 950,
+      "phonemes": [
+        { "phone": "M", "start_ms": 200, "end_ms": 290 },
+        { "phone": "UW1", "start_ms": 290, "end_ms": 920 },
+        { "phone": "N", "start_ms": 920, "end_ms": 950 }
+      ]
+    }
+  ],
+  "options": { "articulation": 1, "exaggeration": 1.4 }
+}

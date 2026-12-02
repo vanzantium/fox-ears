@@ -581,8 +581,8 @@ function vocalGapAt(
 
 /**
  * Once tempo is locked, snap internal cuts to a 2-bar unit of an 8-bar pop
- * schema (SOFT). Cuts that fall through an ongoing vocal are moved to the
- * nearest vocal gap or dropped.
+ * schema (SOFT) only within half a bar. A nearby vocal edge can nudge
+ * a cut, but a sustained vocal never vetoes a novelty boundary.
  */
 export function snapCutsToSchema(
   cuts: number[],
@@ -598,24 +598,17 @@ export function snapCutsToSchema(
   const snapped = [0];
   const internal = [...new Set(cuts)].filter((c) => c > 250 && c < durationMs - 250).sort((a, b) => a - b);
   for (const raw of internal) {
-    let t = raw;
-    if (throughVocal(t, vocal)) {
-      const edge = nearestGapEdge(t, vocal, 2000);
-      if (edge == null) continue;
-      t = edge;
-    }
-    const k = Math.round((t - phase) / unitMs);
-    const grid = phase + k * unitMs;
-    if (grid > 250 && grid < durationMs - 250 && Math.abs(grid - t) <= barMs) {
-      t = grid;
-    }
-    if (throughVocal(t, vocal)) {
-      const edge = nearestGapEdge(t, vocal, 2000);
-      if (edge == null || throughVocal(edge, vocal)) continue;
-      t = edge;
-    }
+    const limit = barMs / 2;
+    const grid = phase + Math.round((raw - phase) / unitMs) * unitMs;
+    const edge = throughVocal(raw, vocal) ? nearestGapEdge(raw, vocal, Math.min(600, limit)) : null;
     const prev = snapped[snapped.length - 1]!;
-    if (t - prev < minSpan) continue;
+    const nearby = [edge, grid].find((candidate): candidate is number =>
+      candidate != null && Math.abs(candidate - raw) <= limit &&
+      candidate - prev >= minSpan && durationMs - candidate >= minSpan &&
+      !throughVocal(candidate, vocal),
+    );
+    const t = nearby ?? raw;
+    if (t - prev < minSpan || durationMs - t < minSpan) continue;
     snapped.push(t);
   }
   if (durationMs - (snapped[snapped.length - 1] ?? 0) < minSpan && snapped.length > 1) snapped.pop();
@@ -623,7 +616,7 @@ export function snapCutsToSchema(
   return {
     cuts: snapped,
     bar_ms: Math.round(barMs * 10) / 10,
-    note: `internal cuts snapped to a 2-bar unit of an 8-bar pop schema (${Math.round(barMs)} ms/bar), avoiding mid-vocal cuts; schema labeled SOFT`,
+    note: `nearby cuts aligned to a 2-bar unit of an 8-bar pop schema (within half of a ${Math.round(barMs)} ms bar); schema labeled SOFT`,
   };
 }
 

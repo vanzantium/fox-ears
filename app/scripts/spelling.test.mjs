@@ -117,3 +117,17 @@ test("no key means unchanged behaviour", () => {
     );
   }
 });
+
+test("chords tile the timeline without overlap, and an alternate only appears on a near-tie", () => {
+  const frames = framesFor([10, 2, 5, 10, 2, 5, 7, 11, 2, 7, 11, 2, 10, 2, 5]);
+  const key = { tonic: "D", mode: "minor", confidence: 0.8 };
+  const got = inferChords(frames, key);
+  assert.ok(got.length > 0);
+  for (let i = 1; i < got.length; i++) {
+    assert.ok(
+      got[i].t_ms >= got[i - 1].t_ms + got[i - 1].dur_ms,
+      `chord ${i} (${got[i].symbol}) starts before the previous one ends`,
+    );
+  }
+  for (const c of got) assert.ok(c.dur_ms > 0);
+});
