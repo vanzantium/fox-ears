@@ -59,3 +59,14 @@ IndexedDB, or compacting frames, is a later step.
 
 Account saves (`saveHearingMap`) still send the full in-memory map,
 points included. This guard is the device library only.
+
+## Arch integration ruling (2026-12-01): provenance, version and protection
+
+Added on the combined branch after #16 + #17 + #18 were integrated.
+
+- **Algorithm version.** `GROOVE_ALGORITHM_VERSION` in `groove.ts` is stamped on a map when the library drops the points. A pinned-fixture test (`algorithm fingerprint`) fails if `analyseGroove` output changes, which forces a version bump.
+- **Verify before dropping.** `slimForStorage` drops groove points only when a rebuild from the stored frames and `chart.beats` reproduces them exactly. It then records `groove.reconstruction` (version, source, point count, digest, time). If frames are missing, the rebuild differs, or it throws, the points are kept.
+- **Whole-groove drop** (`withoutGroove`, quota fallback) is allowed only for a map whose rebuild is verified, and leaves `chart.groove_dropped` (the same record). An unrebuildable groove is never dropped; if nothing fits, the save fails and the library is unchanged.
+- **Reopen.** `restoreGroovePoints` rebuilds only when the version matches and count and digest match the record. Pre-guard maps (no record) restore only if the rebuild matches the stored point count, ribbons and bars. On any mismatch the stored ribbons and bars stay as sealed, points stay empty, and `groove.points_status` says why (`unavailable-no-frames`, `-rebuild-failed`, `-algorithm-changed`, `-digest-mismatch`). A different trace is never substituted. GrooveView shows a one-line notice.
+- Hearing output is unchanged: `analyseGroove`, `buildChart` and every chart field are untouched; the changes are additive and only the device library writes the new fields.
+- The Groove Layer stays experimental SOFT and never changes key, tempo, chords or sections. IndexedDB migration remains deferred.
