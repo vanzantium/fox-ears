@@ -33,7 +33,7 @@ The chart says what happened. `key_note` starts with `near-tie: … → G major 
 
 **Cause.** The chart's vocal mask needs the voice centred, with side/mid below -7 dB. A phone's two mics are decorrelated: talk-98 sat at -3.5 dB median, so every frame failed.
 
-**Fix** (`audio/vocal.ts`). If a clip's median side/mid is above -6 dB, the chart mask scores the clip on the existing mono branch: the centre cue is skipped, and the stricter 8-peak harmonic count plus presence decide. This is the fallback Riven measured (talk-98 F1 0 → 0.57, the other four clips unchanged). The four reference songs sit at -7.8 to -9.2 dB median, so they keep the centre cue. The live gate (`vocalCuesPass` with `LoudFollower`) is unchanged.
+**Fix** (`audio/vocal.ts`). If a clip's median side/mid is above -6 dB, the chart mask skips the centre cue for the whole clip, and presence plus the ordinary 4-peak harmonic check decide. This is the fallback Riven measured (talk-98 F1 0 → 0.57, the other four clips unchanged). The first version of this PR used the mono branch's 8-peak count instead; on the real talk-98 clip only 12 % of frames reach 8 peaks (58 % reach 4), which left it at F1 0.23, so commit 019e4e6 moved it to 4. A true mono source (side below -35 dB) still needs 8. The four reference songs sit at -7.8 to -9.2 dB median, so they keep the centre cue. The live gate (`vocalCuesPass` with `LoudFollower`) is unchanged.
 
 **Tests** (`scripts/vocal-lab.test.mjs`):
 

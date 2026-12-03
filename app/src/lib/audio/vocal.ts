@@ -42,9 +42,10 @@ export const VOCAL_TUNING = {
    * sits above this is wide or decorrelated stereo (a phone's two mics), so
    * nothing in it is "centred" and the centre cue blocks every frame (talk-98:
    * median -3.5 dB, 0 vocal frames in 98 s of speech). The chart mask then
-   * treats the clip like mono: centre skipped, presence plus the stricter mono
-   * peak count. Studio mixes sit at -7.8 to -9.2 dB median (the four reference
-   * songs), so they keep the centre cue.
+   * skips the centre cue for the whole clip and decides on presence plus the
+   * ordinary 4-peak count (not the mono 8; see vocalScore). Studio mixes sit
+   * at -7.8 to -9.2 dB median (the four reference songs), so they keep the
+   * centre cue.
    */
   wideSideDb: -6,
   /** Peaks are counted if within this many dB of the band maximum... */
