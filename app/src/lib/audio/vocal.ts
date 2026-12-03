@@ -183,12 +183,17 @@ export function vocalCuesPass(f: VocalFeatures, loudDb: number): boolean {
 /**
  * 0..1 soft score from the same cues (for vocal_likelihood and painting).
  * `centreBlind`: the whole clip is wide stereo (see VOCAL_TUNING.wideSideDb),
- * so score every frame on the mono branch.
+ * so the centre cue is skipped for every frame (as on the mono branch). It keeps
+ * the ordinary peak count, not the mono one: a mono source needs 8 peaks because
+ * nothing else can separate a voice from a tone, but a wide-stereo clip still
+ * has the presence cue and the plain 4-peak check. Real quiet phone speech sits
+ * at 4-7 peaks (talk-98: 58 % of frames have >= 4, 12 % have >= 8), so the 8-peak
+ * gate silenced it (F1 0.23 against 0.58 with 4).
  */
 export function vocalScore(f: VocalFeatures, loudDb: number, opts: { centreBlind?: boolean } = {}): number {
   const sig = (x: number) => 1 / (1 + Math.exp(-x));
-  const mono = opts.centreBlind === true || f.sideDb < VOCAL_TUNING.monoSideDb;
-  const centre = mono ? 0.75 : sig((VOCAL_TUNING.centreDb - f.sideDb) / 1.5);
+  const mono = f.sideDb < VOCAL_TUNING.monoSideDb;
+  const centre = mono || opts.centreBlind === true ? 0.75 : sig((VOCAL_TUNING.centreDb - f.sideDb) / 1.5);
   const presence = sig((f.midDb - (loudDb + VOCAL_TUNING.presenceDb)) / 2.5);
   const harmonic = f.peaks >= (mono ? VOCAL_TUNING.minPeaksMono : VOCAL_TUNING.minPeaks) ? 1 : 0.2;
   return Math.max(0, Math.min(1, centre * presence * harmonic));

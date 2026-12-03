@@ -150,3 +150,29 @@ test("vocal mask smooths the same time span on the 10 ms grid as on 80 ms frames
   // Without frameMs the grid mask keeps the 240 ms blip: the old behaviour.
   assert.ok(vocalMask(grid).slice(20 * 8, 23 * 8).some(Boolean), "counted in grid frames, the blip survived");
 });
+
+test("phone stereo: quiet speech at 4-7 harmonic peaks is heard; mono still wants 8; a lone tone stays off", () => {
+  // talk-98 had 58 % of frames at >= 4 peaks but only 12 % at >= 8. The centre-blind path skips the
+  // centre cue and keeps the ordinary 4-peak check; only a truly mono source needs 8.
+  const speechFeats = [];
+  const speech = [];
+  for (let i = 0; i < 150; i++) {
+    const on = i % 20 < 15;
+    speech.push(on);
+    speechFeats.push({ sideDb: -3.5 + wobble(i, 1.2), midDb: on ? 40 + wobble(i, 2) : 18, peaks: on ? 5 + (i % 3) : 1 });
+  }
+  assert.equal(isCentreBlind(speechFeats), true);
+  const m = vocalMask(speechFeats);
+  const hits = speech.filter((on, i) => on && m[i]).length;
+  assert.ok(hits / speech.filter(Boolean).length >= 0.8, `quiet speech at 5-7 peaks covered ${hits}`);
+
+  // The same peak counts on a true mono source (side far below -35 dB) are not enough: 8 still applies.
+  const mono = speechFeats.map((f) => ({ ...f, sideDb: -50 }));
+  assert.equal(isCentreBlind(mono), false);
+  assert.equal(vocalMask(mono).some(Boolean), false, "mono keeps the 8-peak requirement");
+
+  // A wide-stereo clip of a lone tone (1-2 peaks) is still not a voice.
+  const tone = speechFeats.map((f, i) => ({ sideDb: -3.5 + wobble(i, 1.2), midDb: 40, peaks: 2 }));
+  assert.equal(isCentreBlind(tone), true);
+  assert.equal(vocalMask(tone).some(Boolean), false, "a narrow tone on a wide clip is not a voice");
+});
