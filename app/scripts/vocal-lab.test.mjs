@@ -82,7 +82,7 @@ function phoneTalk() {
   return { feats, speech };
 }
 
-test("phone stereo: a clip with no usable centre is scored on the mono branch, not silenced", () => {
+test("phone stereo: a clip with no usable centre skips the centre cue instead of going silent", () => {
   const { feats, speech } = phoneTalk();
   assert.equal(isCentreBlind(feats), true);
   // The per-frame hard gate (centre cue at -7 dB) still blocks every frame:
