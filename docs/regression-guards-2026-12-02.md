@@ -77,17 +77,34 @@ Two checks on the lock:
 - The four reference songs (8-racer, neon-whiskers, music_track_a, music_track_b) were run through the harness on `main` and on this branch. Key, key note, tempo, chords, sections, vocal mask, vocal regions and notes are all identical.
 - The real campfire, talk-98 and full-mix files are over the Drive connector's 10 MB limit, so they could not be rerun here. Ebisu should rerun Riven's `rt-analyze.mjs` / `rt-mouth.mjs` on the laptop.
 
-## Found while doing this (not fixed here)
+## Vocal mask on the 10 ms grid (stacked PR)
 
-The section and key layers read a vocal mask built on the 10 ms grid (`chartVocalMask(gridFrames)` in `score.ts`). But `vocalMask` counts its median window (7) and minimum run (6) in frames, and its comments say 80 ms frames. On the grid that becomes a 70 ms median and a 60 ms minimum run, so the mask gets no real smoothing.
+**Cause.** The section and key layers read a vocal mask built on the 10 ms grid (`chartVocalMask(gridFrames)` in `score.ts`). But `vocalMask` counted its median window (7) and minimum run (6) in frames tuned on 80 ms. On the grid that meant a 70 ms median and a 60 ms minimum run, so the mask got almost no smoothing. `firstSustainedVocal` in `form.ts` had the same problem: it looked for 6 frames, so 60 ms on the grid instead of 400 ms. This is the "median run 0.2–0.3 s, phrases break into bits" in Riven's note.
 
-On the reference songs:
+**Fix.**
 
-| Song | Mask | Coverage | Runs | Median run |
+- `vocalMask(feats, { frameMs })` scales both counts to the frame spacing it is given.
+- `chartVocalMask` measures that spacing with `frameStepMs`. Its fallback minimum run is held in time too.
+- `firstSustainedVocal` now asks for a 400 ms run.
+
+**Mask on the reference songs** (grid before → after; the 80 ms mask is unchanged):
+
+| Song | Coverage | Runs | Median run |
+|---|---|---|---|
+| 8-racer | 79 → 91 % | 146 → 11 | 0.33 → 8.0 s |
+| music_track_a | 61 → 73 % | 353 → 39 | 0.17 → 2.0 s |
+| music_track_b | 52 → 62 % | 325 → 42 | 0.16 → 2.0 s |
+| neon-whiskers | 67 → 82 % | 237 → 29 | 0.25 → 3.2 s |
+
+**What it moves.** Section cuts move on all four reference songs. Keys and vocal regions do not.
+
+On Fox at the Gate, the one song with section truth (`harness run.mjs --truth`, using the bar boundaries at 9.8, 29.8, 54.8, 74.8 and 99.8 s):
+
+| | Cuts | Truth boundaries hit within 0.5 s | Within 3 s | Intro role |
 |---|---|---|---|---|
-| 8-racer | grid | 79 % | 146 | 0.33 s |
-| 8-racer | 80 ms | 91 % | 11 | 7.7 s |
-| music_track_b | grid | 52 % | 325 | 0.16 s |
-| music_track_b | 80 ms | 62 % | 42 | 1.9 s |
+| Before | 6 | 1 of 5 | 3 of 5 | "verse" |
+| After | 7 | 3 of 5 (9.8, 54.8, 99.8, each within 0.02 s) | 3 of 5 | "intro" (correct: a 4-bar intro, 0–9.9 s) |
 
-This matches Riven's "median run 0.2–0.3 s, phrases break into bits". Fixing it moves section cuts on real songs, so it is a separate, stacked PR with before and after numbers. The phrase merge Riven suggested should be re-measured after that fix, not added on top of the bug.
+Both versions miss two boundaries by about 10 s: before, 54.8 and 74.8; after, 29.8 and 74.8. Tempo, key and vocal scores are unchanged.
+
+So it is a units fix that leaves boundary recall within 3 s unchanged, makes the hits much tighter, and labels the intro correctly, at the cost of one more cut. The label lock was re-sealed: the campfire fixture's cut moved from 7.9 s to 20.9 s. Ebisu should judge it on his test set. Riven's phrase-merge idea should be re-measured on top of this fix.

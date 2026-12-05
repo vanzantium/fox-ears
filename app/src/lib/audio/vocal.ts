@@ -52,9 +52,16 @@ export const VOCAL_TUNING = {
   peakFloorDb: 24,
   /** ...and at least this many dB above the bins two either side (prominence). */
   peakProminenceDb: 6,
-  /** Chart smoothing: median window and minimum run, in 80 ms frames. */
+  /** Chart smoothing: median window and minimum run, in 80 ms frames (tunedFrameMs). */
   medianFrames: 7,
   minRunFrames: 6,
+  /**
+   * The frame length the two counts above were tuned on. vocalMask scales them
+   * to the frames it is given: the section and key layers pass the 10 ms grid,
+   * where 7 and 6 frames meant a 70 ms median and a 60 ms minimum run (no real
+   * smoothing; median run 0.16-0.33 s on the reference songs) until 2026-12-02.
+   */
+  tunedFrameMs: 80,
   /** Live gate: release of the loud-level follower, per second (dB). */
   liveReleaseDbPerS: 1.5,
 } as const;
@@ -223,13 +230,19 @@ export function isCentreBlind(feats: Array<VocalFeatures | null>): boolean {
   return (sides[Math.floor(0.5 * (sides.length - 1))] ?? -Infinity) > VOCAL_TUNING.wideSideDb;
 }
 
-/** Whole-song vocal mask for the chart: song p95, median smoothing, min run. */
-export function vocalMask(feats: Array<VocalFeatures | null>): boolean[] {
+/**
+ * Whole-song vocal mask for the chart: song p95, median smoothing, min run.
+ * `frameMs`: the spacing of `feats` (80 ms sampler frames by default; 10 ms on
+ * the spectral grid), so the smoothing covers the same time either way.
+ */
+export function vocalMask(feats: Array<VocalFeatures | null>, opts: { frameMs?: number } = {}): boolean[] {
   const mids = feats.filter((f): f is VocalFeatures => f !== null).map((f) => f.midDb).sort((a, b) => a - b);
   if (!mids.length) return feats.map(() => false);
   const loud = mids[Math.floor(0.95 * (mids.length - 1))] ?? 0;
   const centreBlind = isCentreBlind(feats);
-  const w = VOCAL_TUNING.medianFrames;
+  const scale = opts.frameMs && opts.frameMs > 0 ? VOCAL_TUNING.tunedFrameMs / opts.frameMs : 1;
+  const w = Math.max(1, Math.round(VOCAL_TUNING.medianFrames * scale)) | 1;
+  const minRun = Math.max(1, Math.round(VOCAL_TUNING.minRunFrames * scale));
   const h = Math.floor(w / 2);
   const med = (arr: number[], i: number) => {
     const s = arr.slice(Math.max(0, i - h), Math.min(arr.length, i + h + 1)).sort((a, b) => a - b);
@@ -258,7 +271,7 @@ export function vocalMask(feats: Array<VocalFeatures | null>): boolean[] {
     }
     let j = i;
     while (j < raw.length && raw[j]) j++;
-    if (j - i < VOCAL_TUNING.minRunFrames) for (let k = i; k < j; k++) out[k] = false;
+    if (j - i < minRun) for (let k = i; k < j; k++) out[k] = false;
     i = j;
   }
   return out;

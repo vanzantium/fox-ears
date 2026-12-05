@@ -435,17 +435,16 @@ export function hierarchicalForm(
   return { sections: joined, section_schema: schema };
 }
 
+/** First vocal run lasting 400 ms (six 80 ms frames), held in time so the 10 ms grid asks the same. */
 function firstSustainedVocal(frames: HearingFrame[], vocalMask?: boolean[]): number | null {
-  let run = 0;
-  let t0 = 0;
+  let t0: number | null = null;
   for (let i = 0; i < frames.length; i++) {
     const f = frames[i]!;
     const on = vocalMask ? vocalMask[i] : f.vocal_gate && (f.vocal_likelihood ?? 0) >= 0.7;
     if (on) {
-      if (!run) t0 = f.t_ms;
-      run++;
-      if (run >= 6) return t0;
-    } else run = 0;
+      if (t0 === null) t0 = f.t_ms;
+      if (f.t_ms - t0 >= 400) return t0;
+    } else t0 = null;
   }
   return null;
 }

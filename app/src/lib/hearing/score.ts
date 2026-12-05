@@ -297,11 +297,28 @@ export function chartTempo(frames: HearingFrame[]): {
  * gate in lib/audio/vocal.ts with the song's own loud level, median smoothing
  * and a minimum run; older maps fall back to the live gate as recorded.
  */
+/** Typical spacing of a frame stream in ms (median step), so frame-count windows can be held in time. */
+export function frameStepMs(frames: Array<{ t_ms: number }>): number {
+  const steps: number[] = [];
+  for (let i = 1; i < Math.min(frames.length, 401); i++) {
+    const d = frames[i]!.t_ms - frames[i - 1]!.t_ms;
+    if (d > 0) steps.push(d);
+  }
+  steps.sort((a, b) => a - b);
+  return steps[Math.floor(steps.length / 2)] ?? 80;
+}
+
 export function chartVocalMask(frames: HearingFrame[]): boolean[] {
+  // Smoothing is counted in 80 ms frames; on the 10 ms grid it must cover the same time.
+  const frameMs = frameStepMs(frames);
   const withVox = frames.filter((f) => f.vox).length;
   if (frames.length && withVox >= frames.length * 0.9) {
-    return vocalMask(frames.map((f) => (f.vox ? { sideDb: f.vox.side_db, midDb: f.vox.mid_db, peaks: f.vox.peaks } : null)));
+    return vocalMask(
+      frames.map((f) => (f.vox ? { sideDb: f.vox.side_db, midDb: f.vox.mid_db, peaks: f.vox.peaks } : null)),
+      { frameMs },
+    );
   }
+  const minRun = Math.max(1, Math.round((5 * 80) / frameMs));
   const on = frames.map((f) => Boolean(f.vocal_gate) && (f.vocal_likelihood ?? 0) >= 0.7);
   const out = on.slice();
   for (let i = 0; i < on.length; ) {
@@ -311,7 +328,7 @@ export function chartVocalMask(frames: HearingFrame[]): boolean[] {
     }
     let j = i;
     while (j < on.length && on[j]) j++;
-    if (j - i < 5) for (let k = i; k < j; k++) out[k] = false;
+    if (j - i < minRun) for (let k = i; k < j; k++) out[k] = false;
     i = j;
   }
   return out;
