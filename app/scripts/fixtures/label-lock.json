@@ -1,0 +1,90 @@
+{
+  "note": "Sealed by scripts/label-lock.mjs --update. Synthetic audio only. Re-seal on purpose and say why in the PR.",
+  "labels": {
+    "campfire": {
+      "key": "D major",
+      "key_status": "UNRESOLVED",
+      "key_tie": null,
+      "tempo_bpm": 69,
+      "sections": [
+        "0-7.9 verse",
+        "7.9-36 chorus"
+      ],
+      "chords": [
+        "0 G",
+        "1.5 Am",
+        "4.5 G",
+        "6.7 D",
+        "18.7 Bm",
+        "23.2 G",
+        "27.7 Am",
+        "29.9 G",
+        "33 F#m"
+      ],
+      "vocal_regions": [
+        "0-7.8",
+        "10.6-18.1",
+        "20.9-36"
+      ]
+    },
+    "phoneTalk": {
+      "key": "B minor",
+      "key_status": "RESOLVED",
+      "key_tie": null,
+      "tempo_bpm": 63,
+      "sections": [
+        "0-16 verse"
+      ],
+      "chords": [
+        "0 D",
+        "1.5 A",
+        "4.5 Bm",
+        "9 Dm",
+        "13.5 A"
+      ],
+      "vocal_regions": [
+        "0.5-1.8",
+        "2.5-3.8",
+        "4.4-5.7",
+        "6.2-7.6",
+        "8.2-9.5",
+        "10.1-11.4",
+        "12-13.3",
+        "13.9-15.1"
+      ]
+    },
+    "fourChordPop": {
+      "key": "A minor",
+      "key_status": "RESOLVED",
+      "key_tie": null,
+      "tempo_bpm": 60,
+      "sections": [
+        "0-16 verse",
+        "16-31.9 chorus"
+      ],
+      "chords": [
+        "0 G",
+        "3 Am",
+        "5.2 F",
+        "7.5 G",
+        "11.2 Am",
+        "12.7 F",
+        "15 G",
+        "19.4 Am",
+        "20.9 F",
+        "23.9 G",
+        "26.9 Am",
+        "29.2 F"
+      ],
+      "vocal_regions": [
+        "2.1-3.2",
+        "4.1-5.3",
+        "6.1-6.7",
+        "10.1-11.2",
+        "12.1-13.3",
+        "14.1-14.7",
+        "16-31.9"
+      ]
+    }
+  }
+}

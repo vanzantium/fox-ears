@@ -37,6 +37,17 @@ export const VOCAL_TUNING = {
    */
   monoSideDb: -35,
   minPeaksMono: 8,
+  /**
+   * 2026-12-02 (Riven's raw phone recordings): a clip whose MEDIAN side/mid
+   * sits above this is wide or decorrelated stereo (a phone's two mics), so
+   * nothing in it is "centred" and the centre cue blocks every frame (talk-98:
+   * median -3.5 dB, 0 vocal frames in 98 s of speech). The chart mask then
+   * skips the centre cue for the whole clip and decides on presence plus the
+   * ordinary 4-peak count (not the mono 8; see vocalScore). Studio mixes sit
+   * at -7.8 to -9.2 dB median (the four reference songs), so they keep the
+   * centre cue.
+   */
+  wideSideDb: -6,
   /** Peaks are counted if within this many dB of the band maximum... */
   peakFloorDb: 24,
   /** ...and at least this many dB above the bins two either side (prominence). */
@@ -163,11 +174,20 @@ export function vocalCuesPass(f: VocalFeatures, loudDb: number): boolean {
   );
 }
 
-/** 0..1 soft score from the same cues (for vocal_likelihood and painting). */
-export function vocalScore(f: VocalFeatures, loudDb: number): number {
+/**
+ * 0..1 soft score from the same cues (for vocal_likelihood and painting).
+ * `centreBlind`: the whole clip is wide stereo (see VOCAL_TUNING.wideSideDb),
+ * so the centre cue is skipped for every frame (as on the mono branch). It keeps
+ * the ordinary peak count, not the mono one: a mono source needs 8 peaks because
+ * nothing else can separate a voice from a tone, but a wide-stereo clip still
+ * has the presence cue and the plain 4-peak check. Real quiet phone speech sits
+ * at 4-7 peaks (talk-98: 58 % of frames have >= 4, 12 % have >= 8), so the 8-peak
+ * gate silenced it (F1 0.23 against 0.58 with 4).
+ */
+export function vocalScore(f: VocalFeatures, loudDb: number, opts: { centreBlind?: boolean } = {}): number {
   const sig = (x: number) => 1 / (1 + Math.exp(-x));
   const mono = f.sideDb < VOCAL_TUNING.monoSideDb;
-  const centre = mono ? 0.75 : sig((VOCAL_TUNING.centreDb - f.sideDb) / 1.5);
+  const centre = mono || opts.centreBlind === true ? 0.75 : sig((VOCAL_TUNING.centreDb - f.sideDb) / 1.5);
   const presence = sig((f.midDb - (loudDb + VOCAL_TUNING.presenceDb)) / 2.5);
   const harmonic = f.peaks >= (mono ? VOCAL_TUNING.minPeaksMono : VOCAL_TUNING.minPeaks) ? 1 : 0.2;
   return Math.max(0, Math.min(1, centre * presence * harmonic));
@@ -196,11 +216,19 @@ export class LoudFollower {
 const VOCAL_ENTER_SCORE = 0.5;
 const VOCAL_EXIT_SCORE = 0.3;
 
+/** True when the clip's median side/mid says it is wide or decorrelated stereo (no usable centre). */
+export function isCentreBlind(feats: Array<VocalFeatures | null>): boolean {
+  const sides = feats.filter((f): f is VocalFeatures => f !== null).map((f) => f.sideDb).sort((a, b) => a - b);
+  if (!sides.length) return false;
+  return (sides[Math.floor(0.5 * (sides.length - 1))] ?? -Infinity) > VOCAL_TUNING.wideSideDb;
+}
+
 /** Whole-song vocal mask for the chart: song p95, median smoothing, min run. */
 export function vocalMask(feats: Array<VocalFeatures | null>): boolean[] {
   const mids = feats.filter((f): f is VocalFeatures => f !== null).map((f) => f.midDb).sort((a, b) => a - b);
   if (!mids.length) return feats.map(() => false);
   const loud = mids[Math.floor(0.95 * (mids.length - 1))] ?? 0;
+  const centreBlind = isCentreBlind(feats);
   const w = VOCAL_TUNING.medianFrames;
   const h = Math.floor(w / 2);
   const med = (arr: number[], i: number) => {
@@ -218,7 +246,7 @@ export function vocalMask(feats: Array<VocalFeatures | null>): boolean[] {
   // can be tested on real speech.
   let active = false;
   const raw = feats.map((f, i) => {
-    const score = f === null ? 0 : vocalScore({ sideDb: med(side, i), midDb: med(mid, i), peaks: med(pk, i) }, loud);
+    const score = f === null ? 0 : vocalScore({ sideDb: med(side, i), midDb: med(mid, i), peaks: med(pk, i) }, loud, { centreBlind });
     active = score >= (active ? VOCAL_EXIT_SCORE : VOCAL_ENTER_SCORE);
     return active;
   });
