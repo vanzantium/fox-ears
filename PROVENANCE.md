@@ -1,6 +1,6 @@
 # Provenance
 
-This repository is **private**. All rights reserved by Taylor Van Zant.
+This repository is **publicly visible** on GitHub. Being visible is not a licence: all rights remain reserved by Taylor Van Zant (no licence is granted).
 
 ## Research line
 
