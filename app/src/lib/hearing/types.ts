@@ -227,6 +227,8 @@ export type SongChart = {
   /** How the whole-song key was decided (tuning pass 1). */
   key_note?: string;
   range: { low: string; high: string; median: string } | null;
+  /** How the range was read, or why it was left unmeasured (pitchRange.ts). */
+  range_note?: string;
   vocal_range?: { low: string; high: string; median: string } | null;
   notes: NoteEvent[];
   vocal_melody?: NoteEvent[];
