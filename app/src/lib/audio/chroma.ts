@@ -121,6 +121,55 @@ export function chromaReliability(frames: Array<{ chroma?: number[]; energy?: nu
   };
 }
 
+/**
+ * 2026-12-04 (Arch's Pledge drum stem, MIDI-verified percussion only): the
+ * chroma-movement check above passed a drum loop, so the chart claimed a key
+ * (D# minor, RESOLVED) and 14 chords, one of them 326 s long. On that stem most
+ * audible frames carry no pitched chroma at all.
+ *
+ * Tonal evidence asks the plain question first: of the frames you can hear,
+ * how many have any pitched chroma? Below `minShare` the clip is mostly
+ * unpitched (drums, noise, room) and key / chords / function must abstain.
+ * Measured share of audible frames with chroma: 0.83-1.00 on every pitched clip
+ * tested (songs, speech, chant, synthetic stems); 0.45 on the Pledge drums and
+ * 0.22 on a synthetic drum loop. The cut sits between the two groups.
+ */
+export const TONAL_TUNING = {
+  /** A frame is audible above this fraction of the clip's p95 level (and an absolute floor). */
+  audibleFrac: 0.1,
+  audibleFloor: 0.01,
+  /** Chroma sum below this counts as no pitched content (same floor as chromaReliability). */
+  voicedChroma: 0.05,
+  /** Share of audible frames that must carry chroma before key/chords are read. */
+  minShare: 0.6,
+} as const;
+
+export function tonalEvidence(frames: Array<{ chroma?: number[]; level?: number }>): { ok: boolean; share: number; note: string } {
+  const levels = frames.map((f) => f.level ?? 0).filter((v) => Number.isFinite(v)).sort((a, b) => a - b);
+  if (!levels.length) return { ok: true, share: 1, note: "no level data" };
+  const p95 = levels[Math.floor(0.95 * (levels.length - 1))] ?? 0;
+  const floor = Math.max(TONAL_TUNING.audibleFloor, p95 * TONAL_TUNING.audibleFrac);
+  let audible = 0;
+  let voiced = 0;
+  for (const f of frames) {
+    if ((f.level ?? 0) <= floor) continue;
+    audible++;
+    const ch = f.chroma;
+    const sum = ch && ch.length === 12 ? ch.reduce((a, b) => a + b, 0) : 0;
+    if (sum >= TONAL_TUNING.voicedChroma) voiced++;
+  }
+  if (audible < 8) return { ok: true, share: 1, note: "too few audible frames to judge tonal evidence" };
+  const share = voiced / audible;
+  const ok = share >= TONAL_TUNING.minShare;
+  return {
+    ok,
+    share: Math.round(share * 1000) / 1000,
+    note: ok
+      ? `pitched chroma on ${(share * 100).toFixed(0)}% of audible frames`
+      : `NO_TONAL_EVIDENCE: pitched chroma on only ${(share * 100).toFixed(0)}% of audible frames (unpitched source, e.g. drums) — key/chord/function suppressed`,
+  };
+}
+
 /** Time/frequency median HPSS on a small spectrogram stack. */
 export function hpssFrame(
   history: Uint8Array[],

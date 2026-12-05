@@ -86,6 +86,15 @@ export function inferChords(
   const hop = Math.max(5, Math.round((winMs * 0.32) / dt));
   const emissions: number[][] = [];
   const times: Array<{ t0: number; t1: number }> = [];
+  // 2026-12-04 (Arch's Dirt and Herbs lane, MIDI-verified): the lane is silent
+  // from 116.5 s to 144.0 s, yet one Eb was held across the gap for 30 s. The
+  // energy test below adds 0.02 per frame, so a silent window always passes it.
+  // A window whose mean level is under a tenth of the song's loud level is a
+  // rest: no chord is reported there, and chords on either side stay separate.
+  const lv = (f: HearingFrame) => (f.left_ear.level + f.right_ear.level) * 0.5;
+  const sortedLv = frames.map(lv).sort((a, b) => a - b);
+  const restBelow = Math.max(0.01, (sortedLv[Math.floor(0.95 * (sortedLv.length - 1))] ?? 0) * 0.1);
+  const isRest: boolean[] = [];
 
   for (let i = 0; i < frames.length; i += hop) {
     const slice = frames.slice(i, i + win);
@@ -127,6 +136,7 @@ export function inferChords(
     }
     emissions.push(row);
     times.push({ t0: slice[0]!.t_ms, t1: slice[slice.length - 1]!.t_ms });
+    isRest.push(slice.reduce((a, f) => a + lv(f), 0) / slice.length < restBelow);
   }
   if (!emissions.length) return [];
 
@@ -161,6 +171,7 @@ export function inferChords(
 
   const raw: ChordEvent[] = [];
   for (let t = 0; t < nT; t++) {
+    if (isRest[t]) continue;
     const st = STATES[path[t]!]!;
     const tm = times[t]!;
     const scores = emissions[t]!;

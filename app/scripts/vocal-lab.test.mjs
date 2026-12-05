@@ -124,7 +124,18 @@ test("phone stereo: a decorrelated two-mic voice really measures wide", () => {
   assert.equal(vocalCuesPass(f, f.midDb), false, "the fixed centre cue rejects it");
   assert.equal(isCentreBlind(Array(10).fill(f)), true);
   assert.ok(f.peaks >= VOCAL_TUNING.minPeaksMono, `peaks ${f.peaks}`);
-  assert.ok(vocalMask(Array(20).fill(f)).every(Boolean), "the chart mask hears it");
+  // 2026-12-04: a frame copied 20 times is a held tone, and a held wide
+  // harmonic tone is what a wide instrument stem looks like (Arch's Dirt and
+  // Herbs lane 03, marked 84 % vocal by this path). The centre-blind path now
+  // asks for the level movement a voice has (VOCAL_TUNING.modDb), so the held
+  // copy stays off and the same voice with breaths between phrases is heard.
+  assert.equal(vocalMask(Array(20).fill(f)).some(Boolean), false, "a held copy of the frame is not a voice");
+  const breath = { ...f, midDb: f.midDb - 25, peaks: 1 };
+  const phrased = Array.from({ length: 60 }, (_, i) => (i % 20 < 15 ? f : breath));
+  const m = vocalMask(phrased);
+  const on = phrased.map((_, i) => i % 20 < 15);
+  const hit = on.filter((v, i) => v && m[i]).length / on.filter(Boolean).length;
+  assert.ok(hit >= 0.8, `the chart mask hears it between breaths (${(hit * 100).toFixed(0)} %)`);
 });
 
 // 2026-12-02: the section and key layers build this mask on the 10 ms grid.
