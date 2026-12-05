@@ -54,3 +54,29 @@ app/calibration/
 .DS_Store
 *.swp
 *~
+
+# Public-repo hygiene (2026-12-04): song material, exports and local data stay out of git
+# MIDI and DAW project files made from Taylor's songs
+*.mid
+*.midi
+*.kar
+*.cwp
+*.cwb
+*.bandlab
+# Hearing-map and dossier exports (derived from audio; see docs/headless-hearing-map-export.md)
+*.hearing-map.json
+*.hearing-map.digest.txt
+*.dossier.md
+hearing-map-export/
+hearing-map-sample*/
+# Lyric sheets and transcripts added from here on (existing tracked files are unaffected)
+lyrics-*.txt
+# Calibration data packs and zipped drops (these live in the Drive Fox Ears folder)
+Fox-Ears-Calibration-*-data.zip
+calibration-data/
+raw-recordings/
+recordings/
+# Keys and certificates
+*.pem
+*.key
+*.p12

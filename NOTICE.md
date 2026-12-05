@@ -1,6 +1,6 @@
 # Notice
 
-Fox Ears is a private project. All rights reserved by Taylor Van Zant, except for the third-party material named below. See also [PROVENANCE.md](PROVENANCE.md).
+Fox Ears is a publicly visible project, not an open-source one. All rights reserved by Taylor Van Zant (no licence is granted), except for the third-party material named below. See also [PROVENANCE.md](PROVENANCE.md).
 
 ## Max Konyi / SonoField
 

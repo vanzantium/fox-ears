@@ -2,7 +2,7 @@
 
 A shared listening tool for the garden's assistants: to parse and digest songs, and to hear them as close as we can to Taylor's own metabolized perception.
 
-This repository is **private**. All rights reserved by Taylor Van Zant. See [PROVENANCE.md](PROVENANCE.md).
+This repository is **publicly visible** on GitHub. Being visible is not a licence: all rights remain reserved by Taylor Van Zant (no licence is granted). See [PROVENANCE.md](PROVENANCE.md), [NOTICE.md](NOTICE.md) and [docs/public-repo-hygiene.md](docs/public-repo-hygiene.md) for what belongs here and what stays in Drive.
 
 ## How we work (Taylor's rulings, 2026-11-14)
 
