@@ -1,5 +1,5 @@
 import { midiToName, midiToPc } from "@/lib/audio/pitch";
-import { chromaReliability } from "@/lib/audio/chroma";
+import { chromaReliability, tonalEvidence } from "@/lib/audio/chroma";
 import { vocalMask } from "@/lib/audio/vocal";
 import { inferChords } from "./chords";
 import { hierarchicalForm } from "./form";
@@ -89,8 +89,16 @@ export function buildChart(
   // Key and sections read a fixed 10 ms audio-clock grid so display rate
   // (and per-read analyser smoothing) cannot change the answer.
   const rel = chromaReliability(gridFrames.map((f) => ({ chroma: f.chroma })));
-  const vMaskGrid = chartVocalMask(gridFrames);
-  const vMask = chartVocalMask(tuned);
+  // Unpitched sources (a drum stem) must not get a key or chords: see tonalEvidence.
+  const tonal = tonalEvidence(gridFrames.map((f) => ({ chroma: f.chroma, level: (f.left_ear.level + f.right_ear.level) * 0.5 })));
+  if (rel.ok && !tonal.ok) {
+    rel.ok = false;
+    rel.note = tonal.note;
+  }
+  // A voice is pitched: on a clip with no tonal evidence (a drum stem) the vocal
+  // cues are reading cymbals and room, so no vocal regions are reported.
+  const vMaskGrid = tonal.ok ? chartVocalMask(gridFrames) : gridFrames.map(() => false);
+  const vMask = tonal.ok ? chartVocalMask(tuned) : tuned.map(() => false);
   const formTree = hierarchicalForm(gridFrames, tempo?.bpm ?? null, beats, vMaskGrid);
   const form = attachSectionCues(formTree.sections, gridFrames, { vocalMask: vMaskGrid, lyrics: lyrics.lines });
   const keyEst = estimateKeyDetailed(gridFrames, form.sections, { barMs: tempo?.bpm ? 240000 / tempo.bpm : undefined });

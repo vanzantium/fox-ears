@@ -2,7 +2,7 @@
   "note": "Sealed by scripts/label-lock.mjs --update. Synthetic audio only. Re-seal on purpose and say why in the PR.",
   "labels": {
     "campfire": {
-      "key": "D major",
+      "key": "G major",
       "key_status": "UNRESOLVED",
       "key_tie": null,
       "tempo_bpm": 69,

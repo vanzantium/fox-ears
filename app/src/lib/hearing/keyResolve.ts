@@ -296,6 +296,8 @@ export type KeyDetail = {
   near_tie?: NearTie;
   /** Present only when the section-free and sectioned profiles disagree on the top key. */
   profile_split?: ProfileSplit;
+  /** Harmony-home arbitration among profile-plausible keys (see harmonyHome). */
+  harmony_home?: HarmonyHome;
 };
 
 const r3 = (x: number) => Math.round(x * 1000) / 1000;
@@ -622,6 +624,17 @@ export function triadFit(triads: WindowTriad[], pc: number, mode: "major" | "min
   return s / triads.length;
 }
 
+/** Share of triad windows that are diatonic to the key (triadFit without the tonic bonus). */
+export function diatonicShare(triads: WindowTriad[], pc: number, mode: "major" | "minor"): number {
+  if (!triads.length) return 0;
+  let s = 0;
+  for (const t of triads) {
+    const deg = (t.root - pc + 12) % 12;
+    if (DIATONIC[mode].some(([d, q]) => d === deg && q === t.quality)) s += 1;
+  }
+  return s / triads.length;
+}
+
 /**
  * The intro discount without section cuts: full discount over the first
  * introFallbackFrac of the song, ramping to full weight at introMaxFrac.
@@ -706,6 +719,150 @@ export function startingKey(frames: HearingFrame[], ranked: RankedKey[]): KeySta
   return { pick: useSectioned ? d1 : sInRanked, tie: null, split, note };
 }
 
+/**
+ * 2026-12-04 calibration against exact MIDI (Arch's Dirt and Herbs lane: Bb
+ * major by its own notes, read as D minor 0.87 RESOLVED) and synthetic
+ * renders with known keys (A minor read as C major; E minor read as G major;
+ * Bb major pads read as D minor). In every miss the chords were heard
+ * correctly and the key-free triads already pointed at the right tonic; the
+ * duration-weighted profile alone picked a key that shares most of its notes.
+ *
+ * Harmony home: among keys the profile finds plausible (within corrWindow of
+ * the top, plus the top's relative, which the profile cannot separate), keep
+ * the ones whose key-free triads are about as diatonic as the best (fitWindow).
+ * Then ask where the harmony lives: which candidate's tonic chord opens the
+ * song, which closes it, and which tonic chord is heard most. The profile top
+ * keeps the key unless another candidate has strictly more of that home
+ * evidence. If the triads contradict the profile top outright (its diatonic
+ * share is outside fitWindow) and the best-fitting challenger has at least one
+ * home vote but no more than the top, the switch is made with status UNRESOLVED.
+ */
+export const HOME_TUNING = {
+  /** Profile r window for candidates (the relative is always added). */
+  corrWindow: 0.15,
+  /** Triad-fit window: candidates must fit within this of the best fit. */
+  fitWindow: 0.05,
+  /**
+   * Triad windows read as the opening / closing chord. One: the 2 s triad
+   * windows do not line up with bars, so a majority over three windows (about
+   * two bars) reads the second chord of the loop as the opener.
+   */
+  edgeWindows: 1,
+  /** Fewer key-free triad windows than this: too little harmony to judge. */
+  minTriads: 8,
+  /** Profile top below this r: no tonal centre clear enough to arbitrate (speech clips sit at 0.3-0.45). */
+  minCorr: 0.5,
+} as const;
+
+export type HarmonyHome = {
+  /** diatonic: share of key-free triad windows diatonic to the key; home_votes: opens / closes / most-heard tonic chord. */
+  candidates: Array<{ tonic: string; mode: "major" | "minor"; corr: number; diatonic: number; home_votes: number }>;
+  opening: string | null;
+  closing: string | null;
+  winner: { tonic: string; mode: "major" | "minor" };
+  by: "profile" | "home_chord" | "diatonic_unresolved";
+};
+
+const triadName = (t: WindowTriad) => `${PC_NAMES[t.root] ?? "C"}${t.quality === "min" ? "m" : ""}`;
+
+function edgeTriad(tri: WindowTriad[]): WindowTriad | null {
+  if (!tri.length) return null;
+  const counts = new Map<string, { n: number; t: WindowTriad }>();
+  for (const t of tri) {
+    const k = triadName(t);
+    const c = counts.get(k);
+    if (c) c.n++;
+    else counts.set(k, { n: 1, t });
+  }
+  let best: { n: number; t: WindowTriad } | null = null;
+  for (const c of counts.values()) if (!best || c.n > best.n) best = c;
+  // A majority means more than half of the edge windows agree.
+  return best && best.n * 2 > tri.length ? best.t : null;
+}
+
+export function harmonyHome(
+  frames: HearingFrame[],
+  ranked: RankedKey[],
+  top: RankedKey,
+): { pick: RankedKey; status: KeyStatus; home: HarmonyHome } | null {
+  // Arbitrate only between keys the profile actually hears: a weak top (speech,
+  // noise) is not a key worth re-deciding, and the chords there are guesses too.
+  if (top.corr < HOME_TUNING.minCorr) return null;
+  const tri = windowTriads(frames);
+  if (tri.length < HOME_TUNING.minTriads) return null;
+  const relPc = top.mode === "major" ? (top.pc + 9) % 12 : (top.pc + 3) % 12;
+  const pool: RankedKey[] = [top];
+  for (const r of ranked) {
+    if (sameKey(r, top)) continue;
+    const isRel = r.pc === relPc && r.mode !== top.mode;
+    if (isRel || top.corr - r.corr <= HOME_TUNING.corrWindow) pool.push(r);
+    if (pool.length >= 5) break;
+  }
+  const rel = ranked.find((r) => r.pc === relPc && r.mode !== top.mode);
+  if (rel && !pool.some((r) => sameKey(r, rel))) pool.push(rel);
+  // Plain diatonic share (no tonic bonus): the tonic question is asked once,
+  // by the home votes below. triadFit's tonic bonus counts 2 s windows, which
+  // do not line up with bars, so it can favour whichever chord the windows
+  // happen to sample more often.
+  const fits = pool.map((r) => ({ r, fit: diatonicShare(tri, r.pc, r.mode) }));
+  const bestFit = Math.max(...fits.map((x) => x.fit));
+  const cands = fits.filter((x) => x.fit >= bestFit - HOME_TUNING.fitWindow);
+  const topRow = fits[0]!;
+  const judged = cands.some((x) => sameKey(x.r, top)) ? cands : [topRow, ...cands];
+
+  const opening = edgeTriad(tri.slice(0, HOME_TUNING.edgeWindows));
+  const closing = edgeTriad(tri.slice(-HOME_TUNING.edgeWindows));
+  const isTonic = (t: WindowTriad | null, r: RankedKey) =>
+    t != null && t.root === r.pc && t.quality === (r.mode === "major" ? "maj" : "min");
+  const share = (r: RankedKey) => tri.filter((t) => isTonic(t, r)).length;
+  const shares = judged.map((x) => share(x.r));
+  const maxShare = Math.max(...shares);
+  const uniqueMax = shares.filter((v) => v === maxShare).length === 1 && maxShare > 0;
+  const votes = judged.map((x, i) => (isTonic(opening, x.r) ? 1 : 0) + (isTonic(closing, x.r) ? 1 : 0) + (uniqueMax && shares[i] === maxShare ? 1 : 0));
+  const row = (x: { r: RankedKey; fit: number }, i: number) => ({
+    tonic: PC_NAMES[x.r.pc] ?? "C",
+    mode: x.r.mode,
+    corr: r3(x.r.corr),
+    diatonic: r3(x.fit),
+    home_votes: votes[i] ?? 0,
+  });
+  const topIdx = judged.findIndex((x) => sameKey(x.r, top));
+  const topVotes = votes[topIdx] ?? 0;
+  const topFits = cands.some((x) => sameKey(x.r, top));
+
+  // Best challenger: most home votes among the well-fitting candidates other than top.
+  let ch = -1;
+  judged.forEach((x, i) => {
+    if (i === topIdx || !cands.includes(x)) return;
+    if (ch < 0 || (votes[i] ?? 0) > (votes[ch] ?? 0) || ((votes[i] ?? 0) === (votes[ch] ?? 0) && x.fit > judged[ch]!.fit)) ch = i;
+  });
+  const chVotes = ch >= 0 ? (votes[ch] ?? 0) : -1;
+  const tiedChallengers = ch >= 0 ? judged.filter((x, i) => i !== topIdx && cands.includes(x) && (votes[i] ?? 0) === chVotes).length : 0;
+
+  let pick = top;
+  let status: KeyStatus = "RESOLVED";
+  let by: HarmonyHome["by"] = "profile";
+  if (ch >= 0 && chVotes > topVotes && tiedChallengers === 1) {
+    pick = judged[ch]!.r;
+    by = "home_chord";
+  } else if (!topFits && ch >= 0 && chVotes >= 1 && tiedChallengers === 1) {
+    pick = judged[ch]!.r;
+    status = "UNRESOLVED";
+    by = "diatonic_unresolved";
+  }
+  return {
+    pick,
+    status,
+    home: {
+      candidates: judged.map(row),
+      opening: opening ? triadName(opening) : null,
+      closing: closing ? triadName(closing) : null,
+      winner: { tonic: PC_NAMES[pick.pc] ?? "C", mode: pick.mode },
+      by,
+    },
+  };
+}
+
 export function estimateKeyDetailed(
   frames: HearingFrame[],
   sections: SongChart["sections"] = [],
@@ -723,7 +880,9 @@ export function estimateKeyDetailed(
   // The starting key must not move with the section cuts unless the
   // cut-dependent profile clearly disagrees (see startingKey).
   const start = startingKey(frames, ranked);
-  const top = start?.pick ?? profileTop;
+  const home = harmonyHome(frames, ranked, start?.pick ?? profileTop);
+  const homeMoved = home != null && home.home.by !== "profile";
+  const top = home?.pick ?? start?.pick ?? profileTop;
 
   const intro = accumulateProfile(frames, { until: introEnd });
   const cadenceFrom = Math.max(0, lastT - KEY_TUNING.cadenceMs);
@@ -739,8 +898,13 @@ export function estimateKeyDetailed(
   }
 
   let pick = top;
-  let status: KeyStatus = "RESOLVED";
+  let status: KeyStatus = home?.status ?? "RESOLVED";
   let note = "duration-weighted chroma + bass, intro discounted";
+  if (home && homeMoved) {
+    const was = start?.pick ?? profileTop;
+    const c = home.home.candidates.map((x) => `${x.tonic} ${x.mode} diatonic ${x.diatonic} home ${x.home_votes}`).join(", ");
+    note = `harmony home: ${PC_NAMES[top.pc]} ${top.mode} over profile ${PC_NAMES[was.pc]} ${was.mode} (${c}; opens ${home.home.opening ?? "—"}, closes ${home.home.closing ?? "—"})${home.status === "UNRESOLVED" ? " UNRESOLVED" : ""}; ${note}`;
+  }
   let fifthCounterpart: RankedKey | null = null;
 
   for (const d of [-7, 7]) {
@@ -834,7 +998,7 @@ export function estimateKeyDetailed(
   {
     const relPc0 = pick.mode === "major" ? (pick.pc + 9) % 12 : (pick.pc + 3) % 12;
     const relR = ranked.find((r) => r.pc === relPc0 && r.mode !== pick.mode);
-    if (relR && Math.abs(pick.corr - relR.corr) < THIRD_TUNING.relativeClose) {
+    if (relR && Math.abs(pick.corr - relR.corr) < THIRD_TUNING.relativeClose && !homeMoved) {
       const majorPc = pick.mode === "major" ? pick.pc : relR.pc;
       relative = relativeCheck(frames, whole, cadence, majorPc, pick.corr - relR.corr);
       const majorR = pick.mode === "major" ? pick : relR;
@@ -898,6 +1062,7 @@ export function estimateKeyDetailed(
   const detail: KeyDetail = { third_test: third, relative, modulations: bvm.modulations, borrowing: bvm.borrowing, mode_tag: tag };
   if (start?.tie) detail.near_tie = start.tie;
   if (start?.split) detail.profile_split = start.split;
+  if (home) detail.harmony_home = home.home;
   if (start?.note) note = `${start.note}; ${note}`;
 
   const hypotheses: KeyHypothesis[] = [];

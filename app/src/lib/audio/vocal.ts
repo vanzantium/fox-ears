@@ -48,6 +48,26 @@ export const VOCAL_TUNING = {
    * centre cue.
    */
   wideSideDb: -6,
+  /**
+   * 2026-12-04 (Arch's Dirt and Herbs lane 03, a wide MIDI-instrument stem that
+   * #21 marked 84 % vocal). A centre-blind clip loses the centre cue, so it
+   * needs another cue in its place rather than a lower bar. A voice moves: it
+   * stops between syllables and phrases and to breathe, so its vocal-band level
+   * rises and falls by many dB within a second. A held instrument does not.
+   * modDb is that movement (p90 - p10 of the mid level within modWinMs either
+   * side). Measured medians on audible frames: quiet phone speech (talk-98)
+   * 25 dB; Dirt and Herbs voice lanes 09/10 19 dB and chant lane 11 12.5 dB;
+   * the wide instrument stem 3.9 dB; synthetic wide pads 4.1 dB. Only the
+   * centre-blind path uses it; mixes with a usable centre are unchanged.
+   *
+   * Not adopted: judging width on audible frames only (Arch's Pledge note).
+   * It is right that silent frames read 0 dB, but on lanes 09/10 it moved the
+   * clips off the centre-blind path and halved their coverage; the drum stem it
+   * was meant for is now handled by the tonal-evidence gate in buildChart.
+   */
+  modWinMs: 960,
+  modDb: 6,
+  modSlopeDb: 1.5,
   /** Peaks are counted if within this many dB of the band maximum... */
   peakFloorDb: 24,
   /** ...and at least this many dB above the bins two either side (prominence). */
@@ -231,6 +251,24 @@ export function isCentreBlind(feats: Array<VocalFeatures | null>): boolean {
 }
 
 /**
+ * Syllabic level movement per frame: p90 - p10 of the vocal-band mid level
+ * within modWinMs either side (frameMs is the spacing of `mid`). See modDb.
+ */
+export function levelModulationDb(mid: number[], frameMs: number = VOCAL_TUNING.tunedFrameMs): number[] {
+  const h = Math.max(1, Math.round(VOCAL_TUNING.modWinMs / Math.max(1, frameMs)));
+  const out = new Array<number>(mid.length).fill(0);
+  // Strided window keeps the 10 ms grid cheap: about 9 samples per side on any frame spacing.
+  const stride = Math.max(1, Math.round(h / 4));
+  for (let i = 0; i < mid.length; i++) {
+    const w: number[] = [];
+    for (let j = Math.max(0, i - h); j <= Math.min(mid.length - 1, i + h); j += stride) w.push(mid[j] ?? -120);
+    w.sort((a, b) => a - b);
+    out[i] = (w[Math.floor(0.9 * (w.length - 1))] ?? 0) - (w[Math.floor(0.1 * (w.length - 1))] ?? 0);
+  }
+  return out;
+}
+
+/**
  * Whole-song vocal mask for the chart: song p95, median smoothing, min run.
  * `frameMs`: the spacing of `feats` (80 ms sampler frames by default; 10 ms on
  * the spectral grid), so the smoothing covers the same time either way.
@@ -257,9 +295,13 @@ export function vocalMask(feats: Array<VocalFeatures | null>, opts: { frameMs?: 
   // stays at its fixed threshold: a song-relative centre was measured to
   // *tighten* the gate on all four reference songs, so it is held back until it
   // can be tested on real speech.
+  // Centre-blind clips swap the centre cue for syllabic level movement (modDb).
+  const mod = centreBlind ? levelModulationDb(mid, opts.frameMs ?? VOCAL_TUNING.tunedFrameMs) : null;
+  const sigm = (x: number) => 1 / (1 + Math.exp(-x));
   let active = false;
   const raw = feats.map((f, i) => {
-    const score = f === null ? 0 : vocalScore({ sideDb: med(side, i), midDb: med(mid, i), peaks: med(pk, i) }, loud, { centreBlind });
+    let score = f === null ? 0 : vocalScore({ sideDb: med(side, i), midDb: med(mid, i), peaks: med(pk, i) }, loud, { centreBlind });
+    if (mod) score *= sigm(((mod[i] ?? 0) - VOCAL_TUNING.modDb) / VOCAL_TUNING.modSlopeDb);
     active = score >= (active ? VOCAL_EXIT_SCORE : VOCAL_ENTER_SCORE);
     return active;
   });
