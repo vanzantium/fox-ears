@@ -425,6 +425,207 @@ function fineGridAround(onsets: WeightedOnset[], coarse: number): { bpm: number;
 }
 
 /**
+ * Octave and bar-rate checks (2026-12-04 calibration against exact MIDI and
+ * synthetic songs with known tempo).
+ *
+ * - Accent test. Comb x prior cannot separate a beat from its own 8th-note
+ *   level when both combs are equal (a 72 BPM ballad with 8th hats read 144:
+ *   combs 1.191 vs 1.189, the 110 BPM prior broke the tie upward). The beat is
+ *   where the accents are: if the onsets half-way between the slower grid's
+ *   pulses are clearly lighter than the onsets on them, the faster level is a
+ *   subdivision. A backbeat (snare on the "and" of the slow grid) keeps the
+ *   faster level, so 120 BPM rock does not fall to 60. Accents alone cannot
+ *   tell a kick-and-hat pattern at 120 from 8ths at 60, so a second cue has to
+ *   agree: the harmony. The halving is taken only when the chords change every
+ *   2, 3 or 4 beats of the slower level (6 or more of the faster one); with no
+ *   chord evidence (a drum loop) the faster level stands. With the harmony
+ *   agreeing, the slower level is also taken when its comb is at least the
+ *   faster one's, i.e. when only the prior chose the faster level (v2, after
+ *   a 66 BPM hold-out ballad read 132 with an accent ratio of 0.78).
+ * - Bar-rate fallback. A sustained part that only re-attacks at chord changes
+ *   (one onset per bar) has no beat-level periodicity at all; the 70 BPM pad
+ *   lane gave comb 0.02 at the beat but 0.79 at the 3.43 s bar. When the beat
+ *   search finds nothing, the bar period is read instead and the beat is
+ *   inferred from it with an assumed meter, at low confidence and with the
+ *   assumption in the note.
+ */
+export const OCTAVE_CHECK = {
+  /** The slower level is considered only when its comb is at least this share of the winner's. */
+  minCombShare: 0.8,
+  /** Slowest level the accent test may move to (BPM). */
+  minBpm: 60,
+  /** Window around a grid position that counts as on it, as a share of the slow period. */
+  window: 0.08,
+  /** Off-grid weight / on-grid weight below this: the faster level is a subdivision. */
+  maxOffbeatRatio: 0.77,
+} as const;
+
+export const BAR_RATE = {
+  /** Bar periods searched (ms). */
+  minMs: 1500,
+  maxMs: 5500,
+  /** Beats per bar tried, most common first; the first whose beat lands in the band wins. */
+  beatsPerBar: [4, 3] as readonly number[],
+  bandMin: 60,
+  bandMax: 130,
+  /** Reported confidence: the meter is assumed, not heard. */
+  confidence: 0.2,
+  /**
+   * Comb gate for a bar period. Lower than the beat gate (minComb 0.15):
+   * over 1.5-5.5 s lags a played part drifts, and only one onset per bar
+   * carries the period. Clips with no bar pulse (speech, voice lanes) measured
+   * 0.04-0.05; the pad lane 0.13.
+   */
+  minComb: 0.1,
+  /**
+   * Second cue: the harmony has to change at the same period (chroma novelty
+   * comb within +/-tol of the onset bar period). A chanted phrase repeats as
+   * regularly as a pad's re-attacks (onset bar comb 0.13 for both), but only
+   * the pad's chords change on it: chroma-novelty comb 1.0 for the pad lane,
+   * 0.27 for the chant, 0.25-0.54 for songs heard through a voice or a mix.
+   */
+  harmonyMinComb: 0.6,
+  harmonyTol: 0.06,
+} as const;
+
+/** Beats per chord change at a tempo, if the harmonic period is close to 2, 3, 4, 6 or 8 beats (else null). */
+export function chordBeats(periodMs: number, bpm: number, tol = 0.08): number | null {
+  const beats = periodMs / (60000 / bpm);
+  for (const k of [2, 3, 4, 6, 8]) if (Math.abs(beats / k - 1) <= tol) return k;
+  return null;
+}
+
+/** Mean onset weight half-way between a slow grid's pulses over the mean weight on them. */
+export function offbeatRatio(onsets: WeightedOnset[], slowBpm: number): number {
+  const period = 60000 / slowBpm;
+  const { phase } = gridFit(onsets, slowBpm, 30);
+  let on = 0;
+  let off = 0;
+  for (const o of onsets) {
+    const rel = ((((o.t_ms - phase) % period) + period) % period) / period;
+    if (rel < OCTAVE_CHECK.window || rel > 1 - OCTAVE_CHECK.window) on += o.w;
+    else if (Math.abs(rel - 0.5) < OCTAVE_CHECK.window) off += o.w;
+  }
+  return on > 0 ? off / on : Infinity;
+}
+
+function normalisedEnvelopeAc(onsets: WeightedOnset[], maxLagMs: number): Float64Array | null {
+  const first = onsets[0]?.t_ms ?? 0;
+  const last = onsets[onsets.length - 1]?.t_ms ?? 0;
+  const q = SUBGRID.envMs;
+  const n = Math.ceil((last - first) / q) + 2;
+  const env = new Float64Array(n);
+  for (const o of onsets) {
+    const x = (o.t_ms - first) / q;
+    const i = Math.floor(x);
+    const f = x - i;
+    env[i] = (env[i] ?? 0) + o.w * (1 - f);
+    if (i + 1 < n) env[i + 1] = (env[i + 1] ?? 0) + o.w * f;
+  }
+  let mean = 0;
+  for (let i = 0; i < n; i++) mean += env[i] ?? 0;
+  mean /= n;
+  for (let i = 0; i < n; i++) env[i] = (env[i] ?? 0) - mean;
+  const maxLag = Math.min(n - 1, Math.ceil(maxLagMs / q) + 2);
+  const ac = new Float64Array(maxLag + 2);
+  for (let lag = 0; lag <= maxLag; lag++) {
+    let c = 0;
+    for (let i = 0; i + lag < n; i++) c += (env[i] ?? 0) * (env[i + lag] ?? 0);
+    ac[lag] = c / (n - lag);
+  }
+  const ac0 = ac[0] ?? 0;
+  if (ac0 <= 0) return null;
+  for (let lag = 0; lag <= maxLag; lag++) ac[lag] = Math.max(0, (ac[lag] ?? 0) / ac0);
+  return ac;
+}
+
+function seriesAc(series: number[], maxLag: number): Float64Array | null {
+  const n = series.length;
+  if (n < 8) return null;
+  let mean = 0;
+  for (const v of series) mean += v;
+  mean /= n;
+  const x = series.map((v) => v - mean);
+  const L = Math.min(n - 1, maxLag);
+  const ac = new Float64Array(L + 2);
+  for (let lag = 0; lag <= L; lag++) {
+    let c = 0;
+    for (let i = 0; i + lag < n; i++) c += (x[i] ?? 0) * (x[i + lag] ?? 0);
+    ac[lag] = c / (n - lag);
+  }
+  const ac0 = ac[0] ?? 0;
+  if (ac0 <= 0) return null;
+  for (let lag = 0; lag <= L; lag++) ac[lag] = Math.max(0, (ac[lag] ?? 0) / ac0);
+  return ac;
+}
+
+/**
+ * Best comb score of a series (one value per hopMs) for periods within
+ * +/-tol of periodMs. Used to confirm a bar period with a second cue.
+ */
+export function periodCombNear(series: number[], hopMs: number, periodMs: number, tol: number): number {
+  const ac = seriesAc(series, Math.ceil((4 * periodMs * (1 + tol)) / hopMs) + 2);
+  if (!ac) return 0;
+  let best = 0;
+  for (let p = periodMs * (1 - tol); p <= periodMs * (1 + tol) + 1e-9; p += hopMs / 4) best = Math.max(best, combScore(ac, p / hopMs));
+  return best;
+}
+
+/** Strongest comb period of a series within [minMs, maxMs] (the harmonic rhythm when the series is chroma novelty). */
+export function strongestPeriod(series: number[], hopMs: number, minMs: number, maxMs: number): { ms: number; comb: number } | null {
+  const ac = seriesAc(series, Math.ceil((4 * maxMs) / hopMs) + 2);
+  if (!ac) return null;
+  let best = { ms: 0, comb: 0 };
+  for (let p = minMs; p <= maxMs; p += hopMs / 4) {
+    const c = combScore(ac, p / hopMs);
+    if (c > best.comb) best = { ms: p, comb: c };
+  }
+  return best.comb > 0 ? best : null;
+}
+
+/**
+ * Beat inferred from the bar rate, for parts with no beat-level periodicity.
+ * Same comb as the beat search, over bar periods, with its own gate (BAR_RATE.minComb).
+ */
+export function tempoFromBarRate(onsets: WeightedOnset[]): { tempo: NonNullable<TempoEstimate>; barMs: number; comb: number } | null {
+  if (onsets.length < 8) return null;
+  const span = (onsets[onsets.length - 1]?.t_ms ?? 0) - (onsets[0]?.t_ms ?? 0);
+  if (span < 4 * BAR_RATE.maxMs) return null;
+  const ac = normalisedEnvelopeAc(onsets, 4 * BAR_RATE.maxMs);
+  if (!ac) return null;
+  const q = SUBGRID.envMs;
+  let best = { ms: 0, comb: 0 };
+  for (let ms = BAR_RATE.minMs; ms <= BAR_RATE.maxMs; ms += q) {
+    const c = combScore(ac, ms / q);
+    if (c > best.comb) best = { ms, comb: c };
+  }
+  if (best.comb < BAR_RATE.minComb) return null;
+  for (const k of BAR_RATE.beatsPerBar) {
+    const bpm = (60000 * k) / best.ms;
+    if (bpm < BAR_RATE.bandMin || bpm > BAR_RATE.bandMax) continue;
+    const others = BAR_RATE.beatsPerBar
+      .filter((j) => j !== k)
+      .map((j) => Math.round(((60000 * j) / best.ms) * 10) / 10)
+      .filter((b) => b >= BAR_RATE.bandMin && b <= BAR_RATE.bandMax);
+    const bpmOut = Math.round(bpm * 10) / 10;
+    return {
+      barMs: best.ms,
+      comb: best.comb,
+      tempo: {
+        bpm: bpmOut,
+        confidence: BAR_RATE.confidence,
+        candidates: [{ bpm: bpmOut, votes: Math.round(best.comb * 100), role: "beat" }],
+        note:
+          `no beat-level pulse; onsets repeat every ${(best.ms / 1000).toFixed(2)} s (bar rate, comb ${best.comb.toFixed(2)}); ` +
+          `beat inferred assuming ${k} beats per bar` +
+          (others.length ? ` (also possible: ${others.join("/")} BPM)` : ""),
+      },
+    };
+  }
+  return null;
+}
+
+/**
  * Tempo from sub-grid weighted onsets.
  * 1. Weighted onset envelope at 10 ms, autocorrelated.
  * 2. Comb score (1-4 periods) x log-normal prior picks the beat level; this is
@@ -438,7 +639,7 @@ function fineGridAround(onsets: WeightedOnset[], coarse: number): { bpm: number;
  *    grid-fit the slower candidates.
  * Confidence = comb salience of the winner over the runner-up metrical level.
  */
-export function estimateTempoSubgrid(onsets: WeightedOnset[]): TempoEstimate {
+export function estimateTempoSubgrid(onsets: WeightedOnset[], opts?: { harmonyPeriodMs?: number | null }): TempoEstimate {
   if (onsets.length < 8) return null;
   const first = onsets[0]?.t_ms ?? 0;
   const last = onsets[onsets.length - 1]?.t_ms ?? 0;
@@ -493,6 +694,29 @@ export function estimateTempoSubgrid(onsets: WeightedOnset[]): TempoEstimate {
     bpm = fineGridAround(onsets, folded.bpm).bpm;
   }
 
+  // Accent test between the winner and its half (see OCTAVE_CHECK).
+  let halved: { from: number; ratio: number; beats: number; byComb: boolean } | null = null;
+  {
+    const half = bpm / 2;
+    const hb = Math.round((half - SUBGRID.minBpm) / 0.25);
+    const wb = Math.round((bpm - SUBGRID.minBpm) / 0.25);
+    const hc = half >= OCTAVE_CHECK.minBpm ? cands[hb] : undefined;
+    const wc = cands[wb];
+    const hp = opts?.harmonyPeriodMs ?? null;
+    const harmonyAgrees = hp != null && chordBeats(hp, half) !== null && (chordBeats(hp, bpm) ?? 0) >= 6;
+    if (hc && wc && harmonyAgrees && hc.comb >= OCTAVE_CHECK.minCombShare * wc.comb) {
+      const ratio = offbeatRatio(onsets, half);
+      // Either the accents say the faster level is a subdivision, or the
+      // periodicity itself prefers the slower level and only the prior chose
+      // the faster one; the harmony has to agree in both cases.
+      const combPrefersHalf = hc.comb >= wc.comb;
+      if (ratio < OCTAVE_CHECK.maxOffbeatRatio || combPrefersHalf) {
+        halved = { from: bpm, ratio, beats: chordBeats(hp!, half)!, byComb: combPrefersHalf && ratio >= OCTAVE_CHECK.maxOffbeatRatio };
+        bpm = fineGridAround(onsets, half).bpm;
+      }
+    }
+  }
+
   // Related metrical levels, for honesty in the note and the confidence.
   const levelOf = (b: number): Cand | undefined => {
     if (b < SUBGRID.minBpm || b > SUBGRID.maxBpm) return undefined;
@@ -518,9 +742,17 @@ export function estimateTempoSubgrid(onsets: WeightedOnset[]): TempoEstimate {
   if (fallback) {
     bits.push(`top peak was under minComb; fell back to passing peak ${Math.round(top.bpm * 10) / 10}`);
   }
-  bits.push(`comb x prior picked ${bpmOut} BPM`);
+  bits.push(`comb x prior picked ${halved ? Math.round(halved.from * 10) / 10 : bpmOut} BPM`);
   if (folded.folded_from != null) {
     bits.push(`folded ${Math.round(folded.folded_from * 10) / 10} / ${folded.factor}`);
+  }
+  if (halved) {
+    bits.push(
+      (halved.byComb
+        ? `octave check: the onset periodicity is as strong at ${Math.round(bpm * 10) / 10} as at ${Math.round(halved.from * 10) / 10} (only the prior chose the faster)`
+        : `accent test: off-beats of the ${Math.round(bpm * 10) / 10} grid carry ${Math.round(halved.ratio * 100)}% of the on-beat weight`) +
+        ` and the chords change every ${halved.beats} of its beats, so ${Math.round(halved.from * 10) / 10} is the 8th-note level`,
+    );
   }
   if (rival > 0) {
     bits.push(`nearest rival level ${related.find((x) => x.c.score === rival)?.c.bpm ?? "?"} BPM at ${Math.round((rival / chosen.score) * 100)}%`);
@@ -622,10 +854,11 @@ export function resampleTicks(
 export function tempoFromTicks(
   tickMs: number[],
   flux: number[],
+  opts?: { harmonyPeriodMs?: number | null },
 ): { tempo: TempoEstimate; onsets: WeightedOnset[]; grid: GridSeries } {
   const grid = resampleTicks(tickMs, flux);
   const onsets = pickTickOnsets(grid.t_ms, grid.flux);
-  return { tempo: estimateTempoSubgrid(onsets), onsets, grid };
+  return { tempo: estimateTempoSubgrid(onsets, opts), onsets, grid };
 }
 
 /** Tempo scoring against a reference: STRICT (displayed BPM) vs FORGIVEN (metrical equivalents). */

@@ -4,11 +4,12 @@ import { vocalMask } from "@/lib/audio/vocal";
 import { inferChords } from "./chords";
 import { hierarchicalForm } from "./form";
 import { applyTuningToFrames, estimateTuningFromFrames } from "./tuning";
-import { beatGridAligned, estimateTempo, tempoFromTicks } from "./tempo";
+import { BAR_RATE, beatGridAligned, estimateTempo, periodCombNear, strongestPeriod, tempoFromBarRate, tempoFromTicks } from "./tempo";
 import { attachHypothesesToEstimate } from "./tempoHypotheses";
 import { resampleOntoSpectralGrid } from "./spectralGrid";
 import { attachSectionCues } from "./sectionCues";
 import { estimateKeyDetailed } from "./keyResolve";
+import { pitchRange } from "./pitchRange";
 export { KEY_TUNING } from "./keyResolve";
 import { falsifyChromatic, type PassOptions } from "./songModel";
 import { buildAffect } from "./affect";
@@ -143,23 +144,13 @@ export function buildChart(
     fn.macro_peak = macro.peak;
   }
 
-  const midis = notes.map((n) => n.midi);
-  let range: SongChart["range"] = null;
-  if (midis.length) {
-    const lo = Math.min(...midis);
-    const hi = Math.max(...midis);
-    const med = midis.slice().sort((a, b) => a - b)[Math.floor(midis.length / 2)] ?? lo;
-    range = { low: midiToName(lo), high: midiToName(hi), median: midiToName(med) };
-  }
-
-  const vMidis = vocal_melody.map((n) => n.midi);
-  let vocal_range: SongChart["vocal_range"] = null;
-  if (vMidis.length) {
-    const lo = Math.min(...vMidis);
-    const hi = Math.max(...vMidis);
-    const med = vMidis.slice().sort((a, b) => a - b)[Math.floor(vMidis.length / 2)] ?? lo;
-    vocal_range = { low: midiToName(lo), high: midiToName(hi), median: midiToName(med) };
-  }
+  // Ranges come from trusted frame pitch, not the note layer (pitchRange.ts).
+  const pr = tonal.ok
+    ? pitchRange(tuned)
+    : { range: null, note: "unmeasured: no tonal evidence (mostly unpitched)", frames: 0, chordal_share: 0 };
+  const range: SongChart["range"] = pr.range;
+  const vpr = vocal_melody.length ? pitchRange(tuned, vMask) : null;
+  const vocal_range: SongChart["vocal_range"] = vpr?.range ?? null;
 
   const sparseOnsets = sparseRegularOnsets(tuned);
   const tickMs: number[] = [];
@@ -194,6 +185,7 @@ export function buildChart(
     key_status: rel.ok ? keyEst.status : undefined,
     key_detail: rel.ok ? keyEst.detail : undefined,
     range,
+    range_note: pr.note,
     vocal_range,
     notes,
     vocal_melody,
@@ -267,6 +259,36 @@ function segmentNotes(frames: HearingFrame[]): NoteEvent[] {
 const LEGACY_ONSET_GATE = 0.18;
 
 /**
+ * Chroma novelty per frame: 1 - cosine between the mean chroma of the three
+ * frames before and the three after. Quiet frames (under 10 % of the p95
+ * level) count as no change.
+ */
+export function chromaNovelty(frames: HearingFrame[], k = 3): number[] {
+  const n = frames.length;
+  const out = new Array<number>(n).fill(0);
+  const levels = frames.map((f) => (f.left_ear.level + f.right_ear.level) / 2);
+  const sorted = [...levels].sort((a, b) => a - b);
+  const quiet = 0.1 * (sorted[Math.floor(0.95 * (n - 1))] ?? 0);
+  const unit = frames.map((f) => {
+    const c = f.chroma ?? [];
+    const norm = Math.hypot(...c) || 1;
+    return Array.from({ length: 12 }, (_, i) => (c[i] ?? 0) / norm);
+  });
+  for (let t = k; t < n - k; t++) {
+    if ((levels[t] ?? 0) < quiet) continue;
+    const a = new Array<number>(12).fill(0);
+    const b = new Array<number>(12).fill(0);
+    for (let j = 1; j <= k; j++) for (let i = 0; i < 12; i++) a[i]! += unit[t - j]![i]!;
+    for (let j = 0; j < k; j++) for (let i = 0; i < 12; i++) b[i]! += unit[t + j]![i]!;
+    let dot = 0;
+    for (let i = 0; i < 12; i++) dot += a[i]! * b[i]!;
+    const den = Math.hypot(...a) * Math.hypot(...b);
+    out[t] = den > 0 ? Math.max(0, 1 - dot / den) : 0;
+  }
+  return out;
+}
+
+/**
  * Tempo for the chart. Maps sealed since tuning pass 1 carry per-tick flux; the
  * ticks are resampled onto a fixed 10 ms grid (P0), peak-picked, and fed to the
  * sub-grid estimator (comb +
@@ -291,7 +313,24 @@ export function chartTempo(frames: HearingFrame[]): {
     // pulse" (null): the coarse 80 ms gate is not a better second opinion.
     // P0 2026-11-15: ticks carry audio-clock time and are resampled onto the
     // fixed 10 ms grid first, so display refresh rate does not change the answer.
-    const { tempo, onsets } = tempoFromTicks(tickMs, tickFlux);
+    // Harmonic rhythm (chroma novelty period) is the second cue for both the
+    // octave check and the bar-rate fallback; it needs a clear periodicity.
+    const hop = frames.length > 1 ? (frames[frames.length - 1]!.t_ms - frames[0]!.t_ms) / (frames.length - 1) : 80;
+    const novelty = chromaNovelty(frames);
+    const hp = strongestPeriod(novelty, hop, BAR_RATE.minMs, BAR_RATE.maxMs);
+    const harmonyPeriodMs = hp && hp.comb >= BAR_RATE.harmonyMinComb ? hp.ms : null;
+    const { tempo, onsets } = tempoFromTicks(tickMs, tickFlux, { harmonyPeriodMs });
+    if (tempo) return { tempo, onsetMs: onsets.map((o) => o.t_ms), path: "subgrid" };
+    // No beat-level pulse: a sustained part may still re-attack once per bar.
+    // Two cues must agree on the bar period: the onsets and the harmony.
+    const bar = tempoFromBarRate(onsets);
+    if (bar) {
+      const harm = periodCombNear(novelty, hop, bar.barMs, BAR_RATE.harmonyTol);
+      if (harm >= BAR_RATE.harmonyMinComb) {
+        const t = { ...bar.tempo, note: `${bar.tempo.note}; chords change on the same period (harmony comb ${harm.toFixed(2)})` };
+        return { tempo: t, onsetMs: onsets.map((o) => o.t_ms), path: "subgrid" };
+      }
+    }
     return { tempo, onsetMs: onsets.map((o) => o.t_ms), path: "subgrid" };
   }
   const onsetMs = frames

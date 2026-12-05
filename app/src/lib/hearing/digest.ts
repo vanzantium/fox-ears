@@ -38,7 +38,7 @@ export function digestMap(map: HearingMap): string {
       : "unmeasured";
   const rangeLine = chart.range
     ? `${chart.range.low} – ${chart.range.high} (median ${chart.range.median})`
-    : "unmeasured";
+    : chart.range_note ?? "unmeasured";
 
   const lines: string[] = [
     "FOX EARS PROSTHETIC HEARING BRIEF",
