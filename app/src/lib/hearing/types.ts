@@ -44,6 +44,22 @@ export type HearingFrame = {
    * 300-3000 Hz (dB) and the count of spectral peaks there. Tuning pass 1.
    */
   vox?: { side_db: number; mid_db: number; peaks: number };
+  /**
+   * MEMBRANE EAR v0.1 (lib/audio/membrane.ts), present only when the map was
+   * heard with the membrane front end (harness --ear membrane). Additive: every
+   * reader keeps working when these are absent, and the 4-band EarSample is
+   * unchanged. Time constants are SOFT starter values.
+   */
+  /** 32 ERB channel levels (50 Hz-8 kHz), dB after the hair-cell AGC, over this frame. */
+  erb?: number[];
+  /** 0..1 roughness (envelope modulation 20-300 Hz), level-weighted across channels. */
+  rough?: number;
+  /** 0..1 fluctuation strength (envelope modulation below 20 Hz, 500 ms window). */
+  fluct?: number;
+  /** sha256 (hex) of the membrane.ice body slice this frame was read from. */
+  membrane?: string;
+  /** Low-channel periodicity (summary autocorrelation of the low ERB channels), Hz; null when the low band is quiet or aperiodic. */
+  bass_hz?: number | null;
 };
 
 export type CueLedger = {
