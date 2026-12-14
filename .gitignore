@@ -80,3 +80,6 @@ recordings/
 *.pem
 *.key
 *.p12
+
+# Membrane ear stores: one ear on one performance, derived from audio. Never commit.
+*.ice

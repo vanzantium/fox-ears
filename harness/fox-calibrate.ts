@@ -4,6 +4,8 @@
  *   [--truth test-song/results/scoring-truth-master.json fox-at-the-gate-master.wav]
  *   [--tick-hz 60|90|120] [--jitter-ms 3] [--gap 15000:18000]   (display-rate simulation, P0)
  *   [--compare previous.json]   (report key-mode flips = appraisal-input flips, P0)
+ *   [--ear fft|membrane]   (front end for the onset stream; default fft, so every existing number stays reproducible)
+ *   [--ice <dir>]          (with --ear membrane: write <dir>/<file>.membrane.ice; audio-derived, never commit)
  * Tempo vs FOX_REF is reported STRICT (displayed BPM within ±4%) and FORGIVEN
  * (half/double/2:3/3:2 also accepted) separately. All numbers are SOFT until
  * Taylor's own BPM/key answer key replaces the librosa stand-in.
@@ -12,9 +14,12 @@
  * prints the key calibration metrics plus an onset-gate sweep for tempo.
  */
 import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
-import { basename } from "node:path";
-import { hearPcm, tickOnsetsMs } from "./offline-engine";
+import { basename, join } from "node:path";
+import { downmix, hearPcm, tickOnsetsMs } from "./offline-engine";
+import { encodeIce, hearMembrane, type MembraneResult } from "@/lib/audio/membrane";
+import { midiToName } from "@/lib/audio/pitch";
 import { assembleMap } from "@/lib/hearing/bind";
 import * as score from "@/lib/hearing/score";
 import { estimateTempo, tempoForgiven, tempoStrict } from "@/lib/hearing/tempo";
@@ -151,6 +156,7 @@ async function main() {
   const args = process.argv.slice(2);
   let sens = 0.58; let jsonOut: string | null = null; const files: string[] = []; let demo = false;
   let tickHz = 60; let jitterMs = 0; let gapMs: [number, number] | undefined; let comparePath = "";
+  let ear: "fft" | "membrane" = "fft"; let iceDir = "";
   for (let i = 0; i < args.length; i++) {
     const a = args[i]!;
     if (a === "--sens") sens = Number(args[++i]);
@@ -160,6 +166,8 @@ async function main() {
     else if (a === "--jitter-ms") jitterMs = Number(args[++i]);
     else if (a === "--gap") { const [g0, g1] = args[++i]!.split(":").map(Number); gapMs = [g0!, g1!]; }
     else if (a === "--compare") comparePath = args[++i]!;
+    else if (a === "--ear") { const e = args[++i]; if (e !== "fft" && e !== "membrane") throw new Error("--ear fft|membrane"); ear = e; }
+    else if (a === "--ice") iceDir = args[++i]!;
     else if (a === "--truth") { const tp = args[++i]!; truth = JSON.parse(readFileSync(tp, "utf8")); truthFor = args[++i]!; }
     else files.push(a);
   }
@@ -172,9 +180,40 @@ async function main() {
     const t0 = Date.now();
     const { L, R } = await load();
     const tickFlux: number[] = [];
-    const frames = hearPcm(L, R, SR, { sensitivity: sens, tickFlux, tickHz, jitterMs, gapMs });
-    const m = metrics(name, frames, sens, tickFlux);
+    let mem: MembraneResult | undefined;
+    let memInfo: Record<string, unknown> | null = null;
+    if (ear === "membrane") {
+      const w0 = performance.now(); const c0 = process.cpuUsage();
+      mem = hearMembrane(downmix(L, R), SR);
+      const wall = (performance.now() - w0) / 1000; const cu = process.cpuUsage(c0);
+      const bodyBytes = new Uint8Array(mem.body.buffer, mem.body.byteOffset, mem.body.byteLength);
+      memInfo = { wall_s: Math.round(wall * 100) / 100, cpu_s: Math.round(((cu.user + cu.system) / 1e6) * 100) / 100, realtime_x: Math.round((mem.durationMs / 1000 / wall) * 10) / 10, body_sha256: createHash("sha256").update(bodyBytes).digest("hex"), body_bytes: bodyBytes.length };
+    }
+    const frames = hearPcm(L, R, SR, { sensitivity: sens, tickFlux, tickHz, jitterMs, gapMs, ear, membrane: mem });
+    const m = metrics(name, frames, sens, tickFlux) as ReturnType<typeof metrics> & { ear?: string; membrane?: unknown };
+    m.ear = ear;
+    if (mem && memInfo) {
+      if (iceDir) {
+        const src = files.find((f) => basename(f) === name);
+        const audioSha = src ? createHash("sha256").update(readFileSync(src)).digest("hex") : "";
+        const ice = encodeIce(mem, { startIso: new Date().toISOString(), audioSha256: audioSha }, (b) => new Uint8Array(createHash("sha256").update(b).digest()));
+        const out = join(iceDir, `${name}.membrane.ice`);
+        writeFileSync(out, ice);
+        memInfo.ice_path = out; memInfo.ice_bytes = ice.length;
+      }
+      const bass = frames.map((f) => f.bass_hz).filter((v): v is number => typeof v === "number").sort((a, b) => a - b);
+      const q = (p: number) => bass[Math.min(bass.length - 1, Math.floor(p * bass.length))]!;
+      const nm = (hz: number) => midiToName(Math.round(69 + 12 * Math.log2(hz / 440)));
+      const mean = (xs: number[]) => xs.reduce((a, b) => a + b, 0) / Math.max(1, xs.length);
+      memInfo.bass_voiced = pct(bass.length / Math.max(1, frames.length));
+      memInfo.bass_range = bass.length ? `${nm(q(0.1))}–${nm(q(0.9))}` : "—";
+      memInfo.rough_mean = r2(mean(frames.map((f) => f.rough ?? 0)));
+      memInfo.fluct_mean = r2(mean(frames.map((f) => f.fluct ?? 0)));
+      m.membrane = memInfo;
+    }
     results.push(m);
+    if (memInfo) console.log(`
+  [membrane] ${memInfo.wall_s} s wall, ${memInfo.cpu_s} s CPU, ${memInfo.realtime_x}x realtime · body ${memInfo.body_bytes} B sha ${String(memInfo.body_sha256).slice(0, 12)} · bass voiced ${memInfo.bass_voiced} range ${memInfo.bass_range} · rough ${memInfo.rough_mean} fluct ${memInfo.fluct_mean}${memInfo.ice_bytes ? ` · ice ${memInfo.ice_bytes} B` : ""}`);
     console.log(`\n=== ${name}  (${((Date.now() - t0) / 1000).toFixed(1)} s compute; ticks ${tickHz} Hz${jitterMs ? ` ±${jitterMs} ms` : ""}${gapMs ? ` gap ${gapMs[0]}-${gapMs[1]} ms` : ""})`);
     console.log(`  duration ${m.duration_s}s · frames ${m.frames} · level mean ${m.level.mean} max ${m.level.max} · silent ${m.level.silent_frames}`);
     console.log(`  tempo ${m.tempo.bpm} BPM conf ${m.tempo.confidence} — ${m.tempo.note}`);

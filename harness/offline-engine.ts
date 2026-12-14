@@ -16,6 +16,11 @@ import type { EngineSnapshot } from "@/lib/audio/engine";
 import { HearingSampler, SAMPLE_INTERVAL_MS } from "@/lib/hearing/sampler";
 import type { HearingFrame } from "@/lib/hearing/types";
 import { SPECTRAL_GRID_MS, smoothPole } from "@/lib/hearing/spectralGrid";
+import {
+  bassPitchAt, hearMembrane, membraneCellsBefore, membraneFluctAt, membraneFluxAt,
+  membraneLevelsAt, membraneRoughAt, membraneSlice, type MembraneResult,
+} from "@/lib/audio/membrane";
+import { createHash } from "node:crypto";
 
 /** Legacy per-read pole; time-constant smoothing uses SPECTRAL_GRID_MS instead. */
 const SMOOTHING = 0.62;
@@ -85,7 +90,38 @@ export type RunOptions = {
   /** [fromMs, toMs]: no analyser reads in this span, like a backgrounded tab. */
   gapMs?: [number, number];
   tickFlux?: number[];
+  /**
+   * Front end for the onset/flux stream: "fft" (default, the AnalyserNode replica,
+   * unchanged) or "membrane" (MEMBRANE EAR v0.1). With "membrane", per-band onset
+   * novelty from the membrane replaces the spectral flux that feeds the ticks, the
+   * frame flux and the onset hold; pitch, chroma, bands and levels still come from
+   * the analyser path, and each frame gains the additive erb/rough/fluct/membrane/
+   * bass_hz fields. Thresholds downstream are untouched.
+   */
+  ear?: "fft" | "membrane";
+  /** Precomputed membrane state for ear "membrane" (else it is computed here from the down-mix). */
+  membrane?: MembraneResult;
 };
+
+/** Mono down-mix the membrane hears (one ear; Ebisu's open question 1). */
+export function downmix(L: Float32Array, R: Float32Array): Float32Array {
+  const n = Math.min(L.length, R.length), out = new Float32Array(n);
+  for (let i = 0; i < n; i++) out[i] = ((L[i] ?? 0) + (R[i] ?? 0)) * 0.5;
+  return out;
+}
+
+const r1 = (x: number) => Math.round(x * 10) / 10;
+const r4m = (x: number) => Math.round(x * 10000) / 10000;
+
+function attachMembrane(f: HearingFrame, mem: MembraneResult, clockMs: number) {
+  f.erb = membraneLevelsAt(mem, clockMs, 80).map(r1);
+  f.rough = r4m(membraneRoughAt(mem, clockMs));
+  f.fluct = r4m(membraneFluctAt(mem, clockMs));
+  const [i0, i1] = membraneCellsBefore(mem, clockMs, 80);
+  f.membrane = createHash("sha256").update(membraneSlice(mem, i0, i1)).digest("hex");
+  const b = bassPitchAt(mem, clockMs);
+  f.bass_hz = b ? Math.round(b.hz * 100) / 100 : null;
+}
 
 export function hearPcm(
   L: Float32Array, R: Float32Array, sr: number, opts: RunOptions = {},
@@ -118,6 +154,11 @@ export function hearPcm(
   let lastSampleMs = -Infinity;
   let lastClockMs: number | null = null;
   const loudF = new LoudFollower();
+  const mem = opts.ear === "membrane" ? (opts.membrane ?? hearMembrane(downmix(L, R), sr)) : null;
+  // Pre-registered unit mapping (2026-12-13): the analyser's flux reads 1.0 at a mean
+  // positive rise of 18 bytes per bin, and one byte is (MAX_DB - minDb) / 255 dB, so the
+  // membrane novelty is a mean positive channel rise divided by that many dB.
+  const dbPerFlux = (18 * (MAX_DB - minDb)) / 255;
 
   for (let end = FFT_SIZE; end <= L.length; end += nextHop()) {
     const gapClock = (end / sr) * 1000;
@@ -131,7 +172,8 @@ export function hearPcm(
     const dtMs = lastClockMs == null ? SPECTRAL_GRID_MS : Math.max(1, clockMs - lastClockMs);
     lastClockMs = clockMs;
     aL.tick(timeL, freqL, dtMs); aR.tick(timeR, freqR, dtMs); aM.tick(timeM, freqM, dtMs);
-    const flux = prevFreq ? spectralFlux(prevFreq, freqM) : 0;
+    const fftFlux = prevFreq ? spectralFlux(prevFreq, freqM) : 0;
+    const flux = mem ? membraneFluxAt(mem, clockMs, dbPerFlux) : fftFlux;
     if (!prevFreq) prevFreq = new Uint8Array(freqM.length);
     prevFreq.set(freqM);
     onsetHold = Math.max(onsetHold * 0.82, flux);
@@ -171,7 +213,9 @@ export function hearPcm(
       vocal, perc: hp.percEnergy, harm: hp.harmEnergy, vocalGate, vocalFeat, playing: true,
       currentTime: end / sr, duration: L.length / sr, sampleRate: sr,
     };
+    const before = sampler.frames.length;
     sampler.push(snap, clockMs);
+    if (mem && sampler.frames.length > before) attachMembrane(sampler.frames[sampler.frames.length - 1]!, mem, clockMs);
   }
   sampler.stop();
   return sampler.frames;
