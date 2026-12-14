@@ -63,6 +63,25 @@ test("tempo: a backbeat keeps 120 even when the chords change every two slow bea
   assert.ok(Math.abs((est?.bpm ?? 0) - 120) <= 1, `got ${est?.bpm}: ${est?.note}`);
 });
 
+test("tempo: a clean 120 with 8ths at 0.69 of the beat weight keeps 120 when the chords change every two bars", () => {
+  // 8th notes at 120: beats weight 1, "ands" 0.69; chords every 8 beats of 120 (4 of 60).
+  const on = eighths(120, 48, 1, 0.69);
+  const est = T.estimateTempoSubgrid(on, { harmonyPeriodMs: 8 * 500 });
+  assert.ok(Math.abs((est?.bpm ?? 0) - 120) <= 1, `got ${est?.bpm}: ${est?.note}`);
+});
+
+test("tempo: the off-beat gate is scaled by the prior for moves far below its centre", () => {
+  assert.ok(Math.abs(T.offbeatGate(72, 144) - 0.69) < 0.02, `72/144 gate ${T.offbeatGate(72, 144)}`);
+  assert.ok(T.offbeatGate(60, 120) < 0.55, `60/120 gate ${T.offbeatGate(60, 120)}`);
+  assert.ok(T.offbeatGate(110, 220) <= T.OCTAVE_CHECK.maxOffbeatRatio);
+});
+
+test("tempo: a slow ballad with clearly light 8ths still halves to its beat near the slow edge", () => {
+  const on = eighths(64, 24, 1, 0.35);
+  const est = T.estimateTempoSubgrid(on, { harmonyPeriodMs: 4 * (60000 / 64) });
+  assert.ok(Math.abs((est?.bpm ?? 0) - 64) <= 1, `got ${est?.bpm}: ${est?.note}`);
+});
+
 test("tempo: one re-attack per bar gives a low-confidence beat from the bar rate, with the meter assumption in the note", () => {
   const bar = (4 * 60000) / 70;
   const on = [];

@@ -441,7 +441,10 @@ function fineGridAround(onsets: WeightedOnset[], coarse: number): { bpm: number;
  *   chord evidence (a drum loop) the faster level stands. With the harmony
  *   agreeing, the slower level is also taken when its comb is at least the
  *   faster one's, i.e. when only the prior chose the faster level (v2, after
- *   a 66 BPM hold-out ballad read 132 with an accent ratio of 0.78).
+ *   a 66 BPM hold-out ballad read 132 with an accent ratio of 0.78). v3
+ *   (2026-12-13): the off-beat gate is scaled by the prior for moves far
+ *   below its centre, and comb-only halving needs a clear comb margin, after
+ *   clean 120 BPM renders read 60 on a near-tie (combs 0.82 vs 0.79).
  * - Bar-rate fallback. A sustained part that only re-attacks at chord changes
  *   (one onset per bar) has no beat-level periodicity at all; the 70 BPM pad
  *   lane gave comb 0.02 at the beat but 0.79 at the 3.43 s bar. When the beat
@@ -458,6 +461,20 @@ export const OCTAVE_CHECK = {
   window: 0.08,
   /** Off-grid weight / on-grid weight below this: the faster level is a subdivision. */
   maxOffbeatRatio: 0.77,
+  /**
+   * The off-beat gate above is for a move that keeps the slower level near
+   * the prior centre; a move further from it needs clearer accents. The gate
+   * is scaled by prior(slow) / prior(fast), capped at 1 (2026-12-13): a
+   * 144 -> 72 move keeps a gate of about 0.69, a 120 -> 60 move needs an
+   * off-beat ratio under about 0.53. A clean 120 with 8ths at 0.69 of the
+   * beat weight was being read as 60.
+   */
+  scaleByPrior: true,
+  /**
+   * Comb-only halving (accents not clearly lighter) needs the slower level's
+   * comb to beat the faster one's by this share; a near-tie is the prior's call.
+   */
+  combMargin: 0.1,
 } as const;
 
 export const BAR_RATE = {
@@ -487,6 +504,13 @@ export const BAR_RATE = {
   harmonyMinComb: 0.6,
   harmonyTol: 0.06,
 } as const;
+
+/** Off-beat ratio gate for a slow vs fast level, scaled by how far the slow level sits from the prior centre (OCTAVE_CHECK). */
+export function offbeatGate(slowBpm: number, fastBpm: number): number {
+  if (!OCTAVE_CHECK.scaleByPrior) return OCTAVE_CHECK.maxOffbeatRatio;
+  const k = Math.min(1, tempoPrior(slowBpm) / Math.max(1e-9, tempoPrior(fastBpm)));
+  return OCTAVE_CHECK.maxOffbeatRatio * k;
+}
 
 /** Beats per chord change at a tempo, if the harmonic period is close to 2, 3, 4, 6 or 8 beats (else null). */
 export function chordBeats(periodMs: number, bpm: number, tol = 0.08): number | null {
@@ -709,9 +733,10 @@ export function estimateTempoSubgrid(onsets: WeightedOnset[], opts?: { harmonyPe
       // Either the accents say the faster level is a subdivision, or the
       // periodicity itself prefers the slower level and only the prior chose
       // the faster one; the harmony has to agree in both cases.
-      const combPrefersHalf = hc.comb >= wc.comb;
-      if (ratio < OCTAVE_CHECK.maxOffbeatRatio || combPrefersHalf) {
-        halved = { from: bpm, ratio, beats: chordBeats(hp!, half)!, byComb: combPrefersHalf && ratio >= OCTAVE_CHECK.maxOffbeatRatio };
+      const gate = offbeatGate(half, bpm);
+      const combPrefersHalf = hc.comb >= (1 + OCTAVE_CHECK.combMargin) * wc.comb;
+      if (ratio < gate || combPrefersHalf) {
+        halved = { from: bpm, ratio, beats: chordBeats(hp!, half)!, byComb: combPrefersHalf && ratio >= gate };
         bpm = fineGridAround(onsets, half).bpm;
       }
     }
